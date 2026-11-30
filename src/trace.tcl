@@ -160,10 +160,6 @@ proc ::ysta::written_scripts {mode} {
 		catch {close $file}
 		file delete $path
 	}
-	# write_sdc sorts by name and a new object takes the next token number, so the disables stay after its scripts
-	foreach item [lsearch -all -inline -exact -index 0 $::ysta::hier_disables $mode] {
-		lappend scripts "set_disable_timing \[get_pins {[get_full_name [lindex $item 1]]}\]"
-	}
 	return $scripts
 }
 # the higher the tighter
@@ -386,30 +382,40 @@ foreach {why cmds} {
 } { foreach cmd $cmds { proc ::sta::$cmd {args} [list error "Error: 2929 [regsub {_cmd$} $cmd {}]: $why"] } }
 
 # Sdc::clear keeps the resistance and voltage of nets of an earlier network, we drop their stale name lines
-proc ::ysta::drop_stale_lines {path gzip} {
+# and add the hierarchical pin disables that write_sdc omits, last for the token order
+proc ::ysta::fix_written_sdc {path gzip mode leaf} {
 	set in [open $path rb]
 	if {$gzip} { zlib push gunzip $in }
-	set lines [split [read $in] \n]
+	set lines [split [string trimright [read $in] \n] \n]
 	close $in
 	set kept [lsearch -all -inline -not -glob $lines *__ysta_stale*]
-	if {[llength $kept] == [llength $lines]} return
+	# -map_hpins writes leaf pins only
+	if {!$leaf} {
+		foreach item [lsearch -all -inline -exact -index 0 $::ysta::hier_disables $mode] {
+			lappend kept "set_disable_timing \[get_pins {[get_full_name [lindex $item 1]]}\]"
+		}
+	}
+	if {$kept eq $lines} return
 	set out [open $path wb]
 	if {$gzip} { zlib push gzip $out }
-	puts -nonewline $out [join $kept \n]
+	puts $out [join $kept \n]
 	close $out
 }
 if {[catch {rename ::sta::write_sdc_cmd ::sta::ysta_write_sdc_cmd} err]} { error "cannot wrap write_sdc_cmd: $err" }
 proc ::sta::write_sdc_cmd {filename mode leaf compatible digits gzip no_timestamp} {
 	set ::ysta::writing_sdc 1
+	# a -through hierarchical pin stays one, flatten keeps it, -map_hpins asks for leaf pins
+	set ::ysta::hier_pin_names [expr {!$leaf}]
 	try {
 		::sta::ysta_write_sdc_cmd $filename $mode $leaf $compatible $digits $gzip $no_timestamp
 	} finally {
 		set ::ysta::writing_sdc 0
+		set ::ysta::hier_pin_names 0
 	}
 	set path [file normalize $filename]
 	# an unknown mode writes no file, a device is not read back
-	if {$::ysta::rebuilds == 0 || ![::ysta::mode_exists $mode] || ![file isfile $path]} return
-	::ysta::drop_stale_lines $path $gzip
+	if {![::ysta::mode_exists $mode] || ![file isfile $path]} return
+	::ysta::fix_written_sdc $path $gzip $mode $leaf
 }
 
 # a rebuild frees the clocks and the timing edges, a new object can get the memory of an old one

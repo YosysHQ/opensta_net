@@ -148,8 +148,11 @@ std::string YosysNetwork::pathName(const sta::Pin *pin) const
 	return sta::Network::pathName(pin);
 }
 
-// in token mode, so write_sdc writes a hierarchical -through pin as itself
-bool YosysNetwork::isLeaf(const sta::Pin *pin) const { return tokens_ != nullptr || sta::Network::isLeaf(pin); }
+// in token mode and in write_sdc, so it writes a hierarchical -through pin as itself, not its loads
+bool YosysNetwork::isLeaf(const sta::Pin *pin) const
+{
+	return tokens_ != nullptr || writes_hier_pins_ || sta::Network::isLeaf(pin);
+}
 
 std::string YosysNetwork::pathName(const sta::Net *net) const
 {

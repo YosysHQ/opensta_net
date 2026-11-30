@@ -119,6 +119,8 @@ public:
 	std::string token(Handle handle) const;
 	// Tcl links ::ysta::writing_sdc to it, see names_stale_nets_
 	int *staleNetNamesFlag() { return &names_stale_nets_; }
+	// Tcl links ::ysta::hier_pin_names to it, see writes_hier_pins_
+	int *hierPinNamesFlag() { return &writes_hier_pins_; }
 
 	sta::Instance *topInstance() const override;
 	std::string name(const sta::Instance *instance) const override;
@@ -219,6 +221,7 @@ private:
 	uint32_t generation_ = 1;                                         // link() bumps, unlink() keeps, old handles fail
 	TokenIndexes *tokens_ = nullptr;
 	int names_stale_nets_ = 0;                                        // set by write_sdc, old nets get the stale name
+	int writes_hier_pins_ = 0;                                        // set by write_sdc, a -through keeps its hierarchical pin
 	sta::Library *design_lib_ = nullptr;
 	sta::AttributeMap no_attributes_;
 	std::vector<std::unique_ptr<sta::ConcreteLibrary>> retired_libs_; // of earlier links, OpenSTA can point in

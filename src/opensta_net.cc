@@ -106,6 +106,8 @@ void bootTcl()
 		Tcl_CreateObjCommand(interp, "ysta::load_design", tclLoadDesign, nullptr, nullptr);
 	char *stale_net_names = reinterpret_cast<char *>(staNetwork().staleNetNamesFlag());
 	Tcl_LinkVar(interp, "::ysta::writing_sdc", stale_net_names, TCL_LINK_BOOLEAN);
+	char *hier_pin_names = reinterpret_cast<char *>(staNetwork().hierPinNamesFlag());
+	Tcl_LinkVar(interp, "::ysta::hier_pin_names", hier_pin_names, TCL_LINK_BOOLEAN);
 	if (!tclEval(script))
 		log_error("OpenSTA: %s\n", Tcl_GetStringResult(interp));
 }

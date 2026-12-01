@@ -1,5 +1,5 @@
 # -eval and -unprotect in one call, the SDC of -eval has the command of -eval, -unprotect then ends the network
-# flatten moves a clock on a hierarchical pin to its driver
+# flatten keeps the scope of a clock on a hierarchical pin
 source test/lib/check.tcl
 link_top test/data/flat.v
 create_clock -name hc -period 10 [get_pins u1/u2/y]
@@ -13,7 +13,7 @@ set log [log_of opensta_net -eval [subst -nocommands {
 check_eq [lost_cmds $log] {}
 set sdc [regsub -all {\s*\\\n\s*} [read_file $path] " "]
 file delete $path
-check_eq [count_lines $sdc {create_clock -name hc -period 10.0000 [get_pins {u1.u2.k/Y}]}] 1
-check_eq [count_lines $sdc {set_false_path -through [get_cells {u1.u2.k}]}] 1
+check_eq [count_lines $sdc {create_clock -name hc -period 10.0000 [get_pins {u1.u2/y}]}] 1
+check_eq [count_lines $sdc {set_false_path -through [get_cells {u1.u2/k}]}] 1
 yosys select -assert-none t:\$barrier
 check_eq [sta::network_is_linked] 0

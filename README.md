@@ -57,6 +57,8 @@ Run Yosys passes as usual. The constraints follow the design, and the next `open
 ```text
 Warning: opensta_net: sync: `set_false_path -through [get_pins {u_a/Y}]` lost or changed: no object found for u_a/Y
 ```
+`flatten` keeps the scopes of a constrained hierarchical pin or net, so the constraint keeps its paths. A constraint on a wide net, like a clock, keeps every scope the net reaches.
+
 To get the warning right at the pass that caused it, run `yosys opensta_net` after that pass. Edit the design only with Yosys commands. OpenSTA commands that edit the network fail, and `link_design` clears all constraints.
 
 ## writing the netlist

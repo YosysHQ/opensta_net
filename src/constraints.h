@@ -12,11 +12,10 @@ using Handles = std::vector<ysta::Handle>;
 
 // what a ref that is a wire now gives, wire_as of ysta::resolve
 enum class WireAs : uint8_t {
-	None,   // cell nothing, pin its loads, stand-in leaf pins are a changed form
-	Pins,   // loads, stand-in leaf pins are the same form
+	None,   // cell nothing, pin its loads
+	Pins,   // loads
 	Driven, // driven loads only, a constant is a loss
-	Edges,  // wire edges into the loads
-	Nets    // as None, a net that is pins now gives a net-only command nothing
+	Edges   // wire edges into the loads
 };
 
 // one per token of the last capture, see Epochs::capture
@@ -24,8 +23,6 @@ struct SdcObjectRef : Yosys::TrackedRef {
 	std::string name;                              // at the capture, for loss texts
 	bool was_start = false;                        // Pin, valid path start at the capture
 	bool was_end = false;                          // Pin, valid path end at the capture
-	bool was_hier = false;                         // Net or scope Pin at capture, leaf pins stand in for a gone scope
-	bool was_net = false;                          // Net at capture
 	bool isWire() const { return !loads.empty(); } // a wire or a constant now
 	Handles objects(WireAs wire_as = WireAs::None) const;
 };
@@ -36,7 +33,6 @@ ysta::YosysNetwork &staNetwork();
 struct CommandLoss {
 	bool empty_word = false; // a token word found no object, not run
 	bool vacuous = false;    // new logic has no path of it, not run, no loss
-	bool changed = false;    // a hier pin or net is its leaf pins now
 	bool partial = false;    // a wire or other logic drives an old output of a cell
 	std::string missing;     // names of refs with no object
 };

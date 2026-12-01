@@ -13,7 +13,7 @@ int tclResolve(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 {
 	if (wrongArgCount(interp, objc, objv, 1, 2, "word ?wire_as?"))
 		return TCL_ERROR;
-	static const char *const names[] = {"none", "pins", "driven", "edges", "nets", nullptr}; // WireAs order
+	static const char *const names[] = {"none", "pins", "driven", "edges", nullptr}; // WireAs order
 	int index = int(WireAs::None);
 	if (objc == 3 && Tcl_GetIndexFromObj(interp, objv[2], names, "wire_as", TCL_EXACT, &index) != TCL_OK)
 		return TCL_ERROR;
@@ -67,10 +67,6 @@ void appendFound(const SdcObjectRef &ref, WireAs wire_as, Tcl_Obj *objects)
 		std::erase_if(found, hasNoWireDriver);
 	if (found.empty() && (!ref.isWire() || wire_as == WireAs::Driven))
 		the_sta->loss.missing += " " + ref.name;
-	bool has_pin = ref.kind == SdcObjectRef::Kind::Pin && !ref.pins.empty();
-	bool on_leaf_pins = has_pin && ref.pins[0]->inst->isLeaf();
-	bool is_changed_form = ref.was_hier && on_leaf_pins && wire_as == WireAs::None;
-	the_sta->loss.changed = the_sta->loss.changed || is_changed_form;
 	the_sta->loss.partial = the_sta->loss.partial || ref.partial;
 	if (!ref.isWire() || wire_as != WireAs::Edges) {
 		handleList(found, objects);
@@ -467,8 +463,6 @@ std::string lossReason(const CommandLoss &loss, bool failed, const std::string &
 		return "applied without" + loss.missing;
 	if (loss.partial)
 		return "applied, but a wire or other logic drives an old output";
-	if (loss.changed)
-		return "applied on the leaf pins";
 	return "";
 }
 

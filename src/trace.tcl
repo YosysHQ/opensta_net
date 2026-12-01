@@ -37,7 +37,6 @@ namespace eval ::ysta {
 	variable wire_as_by_cmd {
 		set_disable_timing edges set_case_analysis driven set_logic_zero driven set_logic_one driven
 		set_logic_dc driven create_clock pins create_generated_clock pins set_clock_latency pins
-		set_load nets set_resistance nets set_timing_derate nets set_voltage nets
 	}
 }
 
@@ -278,7 +277,7 @@ proc ::ysta::sdc::get_timing_edges {from_flag froms to_flag tos} {
 	if {$edges eq {}} { error "no timing edge between the pins" }
 	return $edges
 }
-# the leaf pins of a dissolved pin or net keep its paths, clock, value and edges, another use is reported
+# the loads of a ref that is a wire now keep its paths, clock, value and edges
 proc ::ysta::wire_as {cmd option} {
 	if {[dict exists $::ysta::wire_as_by_cmd $cmd]} { return [dict get $::ysta::wire_as_by_cmd $cmd] }
 	if {[string match *through $option] || $option eq "-reference_pin"} { return pins }
@@ -327,7 +326,7 @@ proc ::ysta::run {cmd args} {
 			set is_path_end [expr {$cmd in $::ysta::path_cmds && $option in $::ysta::path_end_options}]
 			if {$is_path_end} { set moved [moved_end_words $option $word] }
 			set word [resolve $word [wire_as $cmd $option]]
-			# a pin that flatten dissolved is several pins of one clock, the command takes one
+			# a pin with several loads behind its barrier is one clock, the command takes one
 			if {$option eq "-reference_pin"} { set word [lrange $word 0 0] }
 		}
 		set commands [with_word $commands $word $moved]

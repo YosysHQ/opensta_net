@@ -10,11 +10,8 @@ namespace opensta_net {
 // a wire is its loads, they have the paths through the old object, see WireAs
 Handles SdcObjectRef::objects(WireAs wire_as) const
 {
-	bool takes_loads = wire_as != WireAs::None && wire_as != WireAs::Nets;
+	bool takes_loads = wire_as != WireAs::None;
 	if (isWire() && !takes_loads && kind != Kind::Pin)
-		return {};
-	// a net-only command takes no stand-in pins
-	if (was_net && kind == Kind::Pin && wire_as == WireAs::Nets)
 		return {};
 	if (kind == Kind::Net)
 		return staNetwork().handles(nets);
@@ -43,13 +40,10 @@ void makeRefs(const ysta::TokenIndexes &tokens)
 		case ysta::Handle::Kind::Net:
 			ref.kind = SdcObjectRef::Kind::Net;
 			ref.nets.push_back(network.recordOf(handle, &NetView::nets));
-			ref.was_hier = true;
-			ref.was_net = true;
 			break;
 		case ysta::Handle::Kind::Pin:
 			ref.kind = SdcObjectRef::Kind::Pin;
 			ref.pins.push_back(network.recordOf(handle, &NetView::pins));
-			ref.was_hier = !ref.pins[0]->inst->isLeaf();
 			if (!network.isTopLevelPort(handle)) {
 				ref.was_start = isPathEnd(handle, PathSide::Start);
 				ref.was_end = isPathEnd(handle, PathSide::End);

@@ -39,6 +39,7 @@ private:
 struct YosysSta : public sta::Sta {
 	std::vector<SdcObjectRef> refs; // refs[N] of token N, commands in ::ysta::captured
 	CommandLoss loss;               // of the command the sync applies now
+	int dropped = 0;                // commands of the sync with no path left, see tclLoss
 	Yosys::NetTracker tracker;
 
 	Epochs epochs;

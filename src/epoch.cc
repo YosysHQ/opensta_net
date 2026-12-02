@@ -80,7 +80,7 @@ void Epochs::rebuild(Design *design)
 		return;
 	}
 	int lost = resolveAndApply();
-	log("opensta_net: synced after design change, %d constraint(s) lost.\n", lost);
+	log("opensta_net: synced after design change, %d constraint(s) lost, %d dropped with no path left.\n", lost, the_sta->dropped);
 }
 
 void warnDroppedParasitics()

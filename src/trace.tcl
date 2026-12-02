@@ -317,20 +317,27 @@ proc ::ysta::run {cmd args} {
 		return [uplevel #0 [linsert [moved_arc $cell [lrange $args 0 end-1]] 0 ::sta::$cmd]]
 	}
 	set commands {{}}
+	# every word resolves before the first error stops the command, so the loss sees all lost objects
 	foreach word $args {
 		set option [lindex $commands 0 end]
 		set moved {}
-		# only a lost clock leaves an empty word, resolve makes it an error
-		if {$word eq {}} { resolve {} }
-		if {[has_token $word]} {
-			set is_path_end [expr {$cmd in $::ysta::path_cmds && $option in $::ysta::path_end_options}]
-			if {$is_path_end} { set moved [moved_end_words $option $word] }
-			set word [resolve $word [wire_as $cmd $option]]
-			# a pin with several loads behind its barrier is one clock, the command takes one
-			if {$option eq "-reference_pin"} { set word [lrange $word 0 0] }
-		}
+		set failed [catch {
+			# only a lost clock leaves an empty word, resolve makes it an error
+			if {$word eq {}} { resolve {} }
+			if {[has_token $word]} {
+				set is_path_end [expr {$cmd in $::ysta::path_cmds && $option in $::ysta::path_end_options}]
+				# resolve first, so a vacuous moved end does not hide a lost object of the word
+				set resolved [resolve $word [wire_as $cmd $option]]
+				if {$is_path_end} { set moved [moved_end_words $option $word] }
+				set word $resolved
+				# a pin with several loads behind its barrier is one clock, the command takes one
+				if {$option eq "-reference_pin"} { set word [lrange $word 0 0] }
+			}
+		} error]
+		if {$failed && ![info exists first_error]} { set first_error $error }
 		set commands [with_word $commands $word $moved]
 	}
+	if {[info exists first_error]} { error $first_error }
 	# sdc_file_line of OpenSTA reads the text of each command on the stack as a list, so no {*} here
 	foreach words $commands { uplevel #0 [linsert $words 0 ::sta::$cmd] }
 }

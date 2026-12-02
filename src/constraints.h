@@ -32,7 +32,7 @@ ysta::YosysNetwork &staNetwork();
 // loss of one command so far, ysta::loss reads and clears it
 struct CommandLoss {
 	bool empty_word = false; // a token word found no object, not run
-	bool vacuous = false;    // new logic has no path of it, not run, no loss
+	bool vacuous = false;    // new logic has no path of it, not run, dropped
 	bool partial = false;    // a wire or other logic drives an old output of a cell
 	std::string missing;     // names of refs with no object
 };

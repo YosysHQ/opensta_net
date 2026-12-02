@@ -442,18 +442,23 @@ int tclLoss(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 	if (Tcl_GetBooleanFromObj(interp, objv[1], &failed) != TCL_OK)
 		return TCL_ERROR;
 	std::string reason = lossReason(the_sta->loss, failed, Tcl_GetString(objv[2]));
+	bool is_dropped = reason.empty() && the_sta->loss.vacuous;
 	the_sta->loss = {};
-	if (!reason.empty()) {
-		std::string script = namedText(Tcl_GetString(objv[3]));
+	std::string script = namedText(Tcl_GetString(objv[3]));
+	if (!reason.empty())
 		log_warning("opensta_net: sync: `%s` lost or changed: %s\n", script.c_str(), reason.c_str());
+	if (is_dropped) {
+		log("opensta_net: sync: `%s` dropped: the new logic has no path of it\n", script.c_str());
+		the_sta->dropped++;
 	}
 	Tcl_SetObjResult(interp, Tcl_NewBooleanObj(!reason.empty()));
 	return TCL_OK;
 }
 
+// missing before vacuous, a vacuous command is no loss but dropped, see tclLoss
 std::string lossReason(const CommandLoss &loss, bool failed, const std::string &error)
 {
-	if (loss.empty_word)
+	if (loss.empty_word || (loss.vacuous && !loss.missing.empty()))
 		return "no object found for" + loss.missing;
 	if (loss.vacuous)
 		return "";
@@ -471,6 +476,7 @@ int resolveAndApply()
 {
 	Tcl_Interp *interp = the_sta->tclInterp();
 	the_sta->loss = {};
+	the_sta->dropped = 0;
 	the_sta->tracker.resolve(staNetwork().view(), trackedRefs());
 	int lost = 0;
 	bool applied = tclEval("::ysta::apply");

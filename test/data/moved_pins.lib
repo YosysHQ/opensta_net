@@ -93,4 +93,18 @@ library (moved_pins) {
 				rise_transition (scalar) { values ("0.01"); } fall_transition (scalar) { values ("0.01"); } }
 		}
 	}
+	cell ("$_DFF_PP0_") { area : 1;
+		ff (IQ, IQN) { clocked_on : "C"; next_state : "D"; clear : "R"; }
+		pin (C) { direction : input; capacitance : 0.001; clock : true; }
+		pin (D) { direction : input; capacitance : 0.001; }
+		pin (R) { direction : input; capacitance : 0.001;
+			timing () { related_pin : "C"; timing_type : recovery_rising;
+				rise_constraint (scalar) { values ("0.05"); } fall_constraint (scalar) { values ("0.05"); } }
+		}
+		pin (Q) { direction : output; function : "IQ";
+			timing () { related_pin : "C"; timing_type : rising_edge;
+				cell_rise (scalar) { values ("0.2"); } cell_fall (scalar) { values ("0.2"); }
+				rise_transition (scalar) { values ("0.01"); } fall_transition (scalar) { values ("0.01"); } }
+		}
+	}
 }

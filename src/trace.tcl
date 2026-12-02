@@ -311,11 +311,18 @@ proc ::ysta::with_word {commands word moved} {
 	return $next
 }
 proc ::ysta::has_token {word} { expr {[string first __ysta_ $word] >= 0} }
+# a path has no constant pin
+proc ::ysta::tie_as {cmd value} {
+	if {$cmd in $::ysta::path_cmds} { return nopath }
+	if {$cmd ne "set_case_analysis"} { return keep }
+	switch -- $value { 0 - zero { return zero } 1 - one { return one } default { return edge } }
+}
 proc ::ysta::run {cmd args} {
 	set cell [lindex $args end]
 	if {$cmd eq "set_disable_timing" && [llength $args] > 1 && [has_token $cell]} {
 		return [uplevel #0 [linsert [moved_arc $cell [lrange $args 0 end-1]] 0 ::sta::$cmd]]
 	}
+	set tie_as [tie_as $cmd [lindex $args 0]]
 	set commands {{}}
 	# every word resolves before the first error stops the command, so the loss sees all lost objects
 	foreach word $args {
@@ -327,7 +334,7 @@ proc ::ysta::run {cmd args} {
 			if {[has_token $word]} {
 				set is_path_end [expr {$cmd in $::ysta::path_cmds && $option in $::ysta::path_end_options}]
 				# resolve first, so a vacuous moved end does not hide a lost object of the word
-				set resolved [resolve $word [wire_as $cmd $option]]
+				set resolved [resolve $word [wire_as $cmd $option] $tie_as]
 				if {$is_path_end} { set moved [moved_end_words $option $word] }
 				set word $resolved
 				# a pin with several loads behind its barrier is one clock, the command takes one

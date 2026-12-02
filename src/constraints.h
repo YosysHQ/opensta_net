@@ -18,6 +18,15 @@ enum class WireAs : uint8_t {
 	Edges   // wire edges into the loads
 };
 
+// what a pin or net on a constant gives, tie_as of ysta::resolve
+enum class TieAs : uint8_t {
+	Keep,   // itself
+	NoPath, // nothing, a path has no constant pin
+	Zero,   // nothing for a 0, a 1 conflicts, of a case value
+	One,    // nothing for a 1, a 0 conflicts
+	Edge    // a conflict, of a rise or fall case value
+};
+
 // one per token of the last capture, see Epochs::capture
 struct SdcObjectRef : Yosys::TrackedRef {
 	std::string name;                              // at the capture, for loss texts
@@ -35,6 +44,7 @@ struct CommandLoss {
 	bool vacuous = false;    // new logic has no path of it, not run, dropped
 	bool partial = false;    // a wire or other logic drives an old output of a cell
 	std::string missing;     // names of refs with no object
+	std::string conflict;    // objects on a constant that is not the case value
 };
 
 void makeRefs(const ysta::TokenIndexes &tokens);
@@ -88,7 +98,9 @@ struct ArcCut {
 int tclResolve(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[]);
 int foundOrLost(Tcl_Interp *interp, Tcl_Obj *objects, bool empty_is_vacuous);
 bool wrongArgCount(Tcl_Interp *interp, int objc, Tcl_Obj *const objv[], int min_args, int max_args, const char *usage);
-void appendFound(const SdcObjectRef &ref, WireAs wire_as, Tcl_Obj *objects);
+bool appendFound(const SdcObjectRef &ref, WireAs wire_as, TieAs tie_as, Tcl_Obj *objects);
+void dropTied(Handles &found, TieAs tie_as);
+Yosys::Netlist::Net::Const tieOf(ysta::Handle handle);
 bool hasNoWireDriver(ysta::Handle load);
 Tcl_Obj *handleList(const Handles &handles, Tcl_Obj *list = Tcl_NewListObj(0, nullptr));
 int vacuous(Tcl_Interp *interp);

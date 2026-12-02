@@ -11,15 +11,20 @@ namespace opensta_net {
 
 int tclResolve(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 {
-	if (wrongArgCount(interp, objc, objv, 1, 2, "word ?wire_as?"))
+	if (wrongArgCount(interp, objc, objv, 1, 3, "word ?wire_as? ?tie_as?"))
 		return TCL_ERROR;
-	static const char *const names[] = {"none", "pins", "driven", "edges", nullptr}; // WireAs order
+	static const char *const names[] = {"none", "pins", "driven", "edges", nullptr};      // WireAs order
+	static const char *const ties[] = {"keep", "nopath", "zero", "one", "edge", nullptr}; // TieAs order
 	int index = int(WireAs::None);
-	if (objc == 3 && Tcl_GetIndexFromObj(interp, objv[2], names, "wire_as", TCL_EXACT, &index) != TCL_OK)
+	if (objc >= 3 && Tcl_GetIndexFromObj(interp, objv[2], names, "wire_as", TCL_EXACT, &index) != TCL_OK)
+		return TCL_ERROR;
+	int tie_index = int(TieAs::Keep);
+	if (objc == 4 && Tcl_GetIndexFromObj(interp, objv[3], ties, "tie_as", TCL_EXACT, &tie_index) != TCL_OK)
 		return TCL_ERROR;
 	WireAs wire_as = WireAs(index);
+	TieAs tie_as = TieAs(tie_index);
 	Tcl_Obj *objects = Tcl_NewListObj(0, nullptr);
-	bool is_wire = false;
+	bool has_no_path = false;
 	for (const std::string &item : tclWords(objv[1])) {
 		SdcObjectRef *ref = tokenRef(item);
 		if (ref == nullptr) {
@@ -27,11 +32,15 @@ int tclResolve(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 			continue;
 		}
 		// a cell that is a wire now gives the command no object
-		is_wire = is_wire || (ref->isWire() && wire_as != WireAs::Driven);
-		appendFound(*ref, wire_as, objects);
+		has_no_path = has_no_path || (ref->isWire() && wire_as != WireAs::Driven);
+		has_no_path = appendFound(*ref, wire_as, tie_as, objects) || has_no_path;
 	}
 	Tcl_SetObjResult(interp, objects);
-	return foundOrLost(interp, objects, is_wire);
+	if (!the_sta->loss.conflict.empty()) {
+		Tcl_SetObjResult(interp, Tcl_NewStringObj("a case value conflicts with a netlist constant", -1));
+		return TCL_ERROR;
+	}
+	return foundOrLost(interp, objects, has_no_path);
 }
 
 // call after the result is set, a loss puts its Tcl error there
@@ -60,20 +69,56 @@ bool wrongArgCount(Tcl_Interp *interp, int objc, Tcl_Obj *const objv[], int min_
 	return true;
 }
 
-void appendFound(const SdcObjectRef &ref, WireAs wire_as, Tcl_Obj *objects)
+// true when each object of the ref is on a constant, the command then has no object of it
+bool appendFound(const SdcObjectRef &ref, WireAs wire_as, TieAs tie_as, Tcl_Obj *objects)
 {
 	Handles found = ref.objects(wire_as);
+	bool has_objects = !found.empty();
+	if (tie_as != TieAs::Keep)
+		dropTied(found, tie_as);
+	bool all_tied = has_objects && found.empty();
 	if (ref.isWire() && wire_as == WireAs::Driven)
 		std::erase_if(found, hasNoWireDriver);
-	if (found.empty() && (!ref.isWire() || wire_as == WireAs::Driven))
+	if (found.empty() && !all_tied && (!ref.isWire() || wire_as == WireAs::Driven))
 		the_sta->loss.missing += " " + ref.name;
 	the_sta->loss.partial = the_sta->loss.partial || ref.partial;
 	if (!ref.isWire() || wire_as != WireAs::Edges) {
 		handleList(found, objects);
-		return;
+		return all_tied;
 	}
 	for (ysta::Handle load : found)
 		appendWireEdges(objects, load);
+	return all_tied;
+}
+
+// drops the objects on a constant, a case value other than the constant is a conflict
+void dropTied(Handles &found, TieAs tie_as)
+{
+	using Const = Netlist::Net::Const;
+	Handles kept;
+	for (ysta::Handle handle : found) {
+		Const tie = tieOf(handle);
+		if (tie == Const::None) {
+			kept.push_back(handle);
+			continue;
+		}
+		bool is_case_value = (tie == Const::Zero && tie_as == TieAs::Zero) || (tie == Const::One && tie_as == TieAs::One);
+		if (tie_as != TieAs::NoPath && !is_case_value)
+			the_sta->loss.conflict += " " + objectName(&staNetwork(), handle);
+	}
+	found = kept;
+}
+
+Netlist::Net::Const tieOf(ysta::Handle handle)
+{
+	const ysta::YosysNetwork &network = staNetwork();
+	if (handle.kind() == ysta::Handle::Kind::Net)
+		return network.recordOf(handle, &NetView::nets)->constant;
+	if (handle.kind() != ysta::Handle::Kind::Pin)
+		return Netlist::Net::Const::None;
+	const Netlist::Pin *pin = network.recordOf(handle, &NetView::pins);
+	const Netlist::Net *net = pin->net != nullptr ? pin->net : pin->inner; // a top port pin has only an inner net
+	return net == nullptr ? Netlist::Net::Const::None : net->constant;
 }
 
 bool hasNoWireDriver(ysta::Handle load)
@@ -458,6 +503,8 @@ int tclLoss(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 // missing before vacuous, a vacuous command is no loss but dropped, see tclLoss
 std::string lossReason(const CommandLoss &loss, bool failed, const std::string &error)
 {
+	if (!loss.conflict.empty())
+		return "a netlist constant is not the case value at" + loss.conflict;
 	if (loss.empty_word || (loss.vacuous && !loss.missing.empty()))
 		return "no object found for" + loss.missing;
 	if (loss.vacuous)

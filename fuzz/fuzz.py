@@ -11,6 +11,7 @@ import random
 import re
 import shutil
 import sys
+from collections import Counter
 from multiprocessing import Pool
 from pathlib import Path
 from subprocess import PIPE, STDOUT, Popen
@@ -598,10 +599,29 @@ def slack_diff(got, want):
             return f"{key} live {got.get(key)} fresh {want.get(key)}"
 
 
+def same_slacks(got, want):
+    got = sorted((key[0], slack) for key, slack in got.items())
+    want = sorted((key[0], slack) for key, slack in want.items())
+    return len(got) == len(want) and all(
+        a[0] == b[0] and abs(a[1] - b[1]) <= TOLERANCE for a, b in zip(got, want)
+    )
+
+
+def sdc_heads(path):
+    text = re.sub(r"\\\n\s*", " ", Path(path).read_text())
+    skip = ("#", "current_design")
+    return Counter(
+        ln.split()[0] for ln in text.splitlines() if ln and not ln.startswith(skip)
+    )
+
+
 class Case:
     def __init__(self, dir):
         self.dir = dir
         self.yosys = Yosys(dir, "live", "error")
+        self.window = []
+        self.last_slacks = None
+        self.last_heads = Counter()
 
     def start(self):
         (self.dir / "fz.tcl").write_text(STA_TCL)
@@ -629,6 +649,7 @@ class Case:
                 return
         for words in commands:
             self.yosys.run(*words)
+        self.window.append(name)
 
     def sync(self):
         d = self.dir
@@ -644,7 +665,10 @@ class Case:
         want = RefNets(d / "dump.json").conn()
         if diff := conn_diff(live_conn(d / "live.conn"), want):
             raise Finding(f"connectivity {diff}")
-        self.check_fresh(read_slacks(d / "live.slack"))
+        live = read_slacks(d / "live.slack")
+        self.check_fresh(live)
+        self.check_follow(live, log)
+        self.window = []
 
     def check_fresh(self, live):
         d = self.dir
@@ -658,6 +682,28 @@ class Case:
             fresh.close()
         if diff := slack_diff(live, read_slacks(d / "fresh.slack")):
             raise Finding(f"timing {diff}")
+
+    def check_follow(self, live, log):
+        heads = sdc_heads(self.dir / "w.sdc")
+        # "applied without" and "dropped ... from it" keep the command
+        gone = r"`(\S+) .*` (?:dropped: |lost or changed: (?:no object found|failed|a netlist constant))"
+        reported = Counter(re.findall(gone, log))
+        for head, count in self.last_heads.items():
+            left = count - heads[head]
+            if left > reported[head]:
+                raise Finding(
+                    f"silent_loss {left} {head} gone, {reported[head]} reported"
+                )
+        # a drop with no path left changes no timing
+        losses = re.findall(r"`.*` lost or changed.*", log)
+        if self.window and all(OPS[name][1] for name in self.window):
+            if losses:
+                raise Finding(f"follow_loss {losses[0]}")
+            if self.last_slacks is not None and not same_slacks(live, self.last_slacks):
+                raise Finding(
+                    f"follow_timing slacks changed by {' '.join(self.window)}"
+                )
+        self.last_heads, self.last_slacks = heads, live
 
 
 def run_case(job):

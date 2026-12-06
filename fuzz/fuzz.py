@@ -22,6 +22,7 @@ LIB = os.environ.get(
     "FZ_LIB", str(ROOT / "deps/OpenSTA/test/nangate45/Nangate45_typ.lib")
 )
 TIMEOUT = 900
+TOLERANCE = 1e-3
 
 GATES = {
     "INV": ("A", "ZN"),
@@ -69,6 +70,17 @@ proc conn {path} {
 			puts $file "[get_full_name $pin]\t[join $members \t]"
 		}
 		$pins finish
+	}
+	close $file
+}
+proc slacks {path} {
+	set file [open $path w]
+	foreach delay {max min} {
+		foreach end [find_timing_paths -path_delay $delay -group_path_count 1000000 -endpoint_path_count 1] {
+			set clock [get_property $end endpoint_clock]
+			if {$clock ni {{} NULL}} { set clock [get_name $clock] }
+			puts $file "$delay\t[get_full_name [get_property $end endpoint]]\t$clock\t[get_property $end slack]"
+		}
 	}
 	close $file
 }
@@ -571,6 +583,21 @@ def conn_diff(got, want):
             return f"{pin} live {got.get(pin)} RTLIL {want.get(pin)}"
 
 
+def read_slacks(path):
+    slacks = {}
+    for ln in Path(path).read_text().splitlines():
+        delay, pin, clock, slack = ln.split("\t")
+        if re.fullmatch(r"-?[0-9.e+-]+", slack):
+            slacks[(delay, pin, clock)] = float(slack)
+    return slacks
+
+
+def slack_diff(got, want):
+    for key in sorted(set(got) | set(want)):
+        if key not in got or key not in want or abs(got[key] - want[key]) > TOLERANCE:
+            return f"{key} live {got.get(key)} fresh {want.get(key)}"
+
+
 class Case:
     def __init__(self, dir):
         self.dir = dir
@@ -609,11 +636,28 @@ class Case:
         log = (d / "sync.log").read_text()
         if rebuild := last_match(log.splitlines(), "cannot rebuild", None):
             raise Finding(f"rebuild {rebuild}")
-        self.yosys.run("opensta_net", "-eval", f"::fz::conn {{{d}/live.conn}}")
+        dumps = f"::fz::conn {{{d}/live.conn}} ; ::fz::slacks {{{d}/live.slack}}"
+        dumps += f" ; write_sdc -no_timestamp {{{d}/w.sdc}}"
+        self.yosys.run("opensta_net", "-eval", dumps)
+        self.yosys.run("write_rtlil", d / "dump.il")
         self.yosys.run("write_json", d / "dump.json")
         want = RefNets(d / "dump.json").conn()
         if diff := conn_diff(live_conn(d / "live.conn"), want):
             raise Finding(f"connectivity {diff}")
+        self.check_fresh(read_slacks(d / "live.slack"))
+
+    def check_fresh(self, live):
+        d = self.dir
+        fresh = Yosys(d, "fresh", "fresh")
+        try:
+            fresh.run("read_liberty", "-lib", LIB)
+            fresh.run("read_rtlil", d / "dump.il")
+            self.link(fresh, d / "w.sdc")
+            fresh.run("opensta_net", "-eval", f"::fz::slacks {{{d}/fresh.slack}}")
+        finally:
+            fresh.close()
+        if diff := slack_diff(live, read_slacks(d / "fresh.slack")):
+            raise Finding(f"timing {diff}")
 
 
 def run_case(job):

@@ -45,9 +45,11 @@ struct CommandLoss {
 	bool partial = false;    // a wire or other logic drives an old output of a cell
 	std::string missing;     // names of refs with no object
 	std::string conflict;    // objects on a constant that is not the case value
+	std::string tied;        // objects dropped on a constant, see tclLoss
 };
 
 void makeRefs(const ysta::TokenIndexes &tokens);
+void markThroughRefs();
 std::vector<Yosys::TrackedRef *> trackedRefs();
 SdcObjectRef *tokenRef(std::string_view word);
 std::string namedText(const std::string &text);
@@ -111,6 +113,12 @@ void appendEdges(Tcl_Obj *list, const sta::Pin *from, const sta::Pin *to);
 void appendWireEdges(Tcl_Obj *list, const sta::Pin *pin);
 bool appendCheckEdges(ArcCut &arc);
 bool appendArcEdges(Tcl_Obj *list, const SdcObjectRef &ref, const std::string &from, const std::string &to);
+const sta::Pin *onlySource(const sta::Pin *pin);
+void appendBufferedEdges(Tcl_Obj *list, const Handles &from_pins, const sta::Pin *to);
+Handles wordPins(Tcl_Obj *word);
+int tclBufferedEdges(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[]);
+bool isWholeSenseDisable(sta::Edge *edge, const sta::EdgeSet &disabled, sta::Graph *graph);
+int tclSameSenseDisables(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[]);
 bool reachesOnly(const sta::Pin *pin, const Handles &targets, const Handles &ends);
 void cutArcPaths(ArcCut &arc, const sta::Pin *pin);
 ReachMask reachMask(const sta::Pin *pin, Direction direction, ReachMask check_reach, const Handles &targets, const Handles &ends, PinSet &seen);

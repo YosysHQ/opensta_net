@@ -2,6 +2,8 @@
 #include "opensta_net.h"
 
 #include "sta/Graph.hh"
+#include "sta/Liberty.hh"
+#include "sta/Mode.hh"
 #include "sta/Sdc.hh"
 #include "sta/TimingRole.hh"
 
@@ -103,8 +105,11 @@ void dropTied(Handles &found, TieAs tie_as)
 			continue;
 		}
 		bool is_case_value = (tie == Const::Zero && tie_as == TieAs::Zero) || (tie == Const::One && tie_as == TieAs::One);
+		std::string name = " " + objectName(&staNetwork(), handle);
 		if (tie_as != TieAs::NoPath && !is_case_value)
-			the_sta->loss.conflict += " " + objectName(&staNetwork(), handle);
+			the_sta->loss.conflict += name;
+		else
+			the_sta->loss.tied += name;
 	}
 	found = kept;
 }
@@ -262,6 +267,112 @@ bool appendArcEdges(Tcl_Obj *list, const SdcObjectRef &ref, const std::string &f
 	for (ysta::Handle pin : arc.from_pins)
 		cutArcPaths(arc, pin);
 	return arc.exact;
+}
+
+// The single wire or comb arc source of the pin, else nullptr
+const sta::Pin *onlySource(const sta::Pin *pin)
+{
+	sta::Graph *graph = the_sta->ensureGraph();
+	const sta::Pin *source = nullptr;
+	for (sta::Edge *edge : edgesAt(pin, Direction::Backward)) {
+		const sta::TimingRole *role = edge->role();
+		if (role->isTimingCheck())
+			continue;
+		const sta::Pin *from = edge->from(graph)->pin();
+		bool is_path_arc = role->isWire() || role == sta::TimingRole::combinational();
+		if (!is_path_arc || (source != nullptr && source != from))
+			return nullptr;
+		source = from;
+	}
+	return source;
+}
+
+// Wire edge into the load if a one-source chain reaches a -from pin
+// The load can be a -from pin itself, like after opt_merge
+void appendBufferedEdges(Tcl_Obj *list, const Handles &from_pins, const sta::Pin *to)
+{
+	const sta::Pin *driver = onlySource(to);
+	if (driver == nullptr || hasNoWireDriver(to))
+		return;
+	PinSet seen;
+	for (const sta::Pin *pin = to; pin != nullptr && seen.insert(pin).second; pin = onlySource(pin)) {
+		if (std::ranges::count(from_pins, ysta::Handle(pin)) != 0) {
+			appendEdges(list, driver, to);
+			return;
+		}
+	}
+}
+
+// Pins of the tokens in a word
+Handles wordPins(Tcl_Obj *word)
+{
+	Handles pins;
+	for (const std::string &item : tclWords(word)) {
+		SdcObjectRef *ref = tokenRef(item);
+		if (ref == nullptr)
+			continue;
+		for (ysta::Handle handle : ref->objects()) {
+			if (handle.kind() == ysta::Handle::Kind::Pin)
+				pins.push_back(handle);
+		}
+	}
+	return pins;
+}
+
+// Buffered edges into each -to pin, see get_timing_edges in trace.tcl
+int tclBufferedEdges(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
+{
+	if (wrongArgCount(interp, objc, objv, 2, 2, "from_word to_word"))
+		return TCL_ERROR;
+	Handles from_pins = wordPins(objv[1]);
+	Tcl_Obj *edges = Tcl_NewListObj(0, nullptr);
+	for (ysta::Handle to : wordPins(objv[2]))
+		appendBufferedEdges(edges, from_pins, to);
+	// Last, since appendEdges sets the result
+	Tcl_SetObjResult(interp, edges);
+	return TCL_OK;
+}
+
+// All same-sense edges of the pin pair disabled
+bool isWholeSenseDisable(sta::Edge *edge, const sta::EdgeSet &disabled, sta::Graph *graph)
+{
+	const sta::Pin *to = edge->to(graph)->pin();
+	int same_sense = 0;
+	sta::VertexOutEdgeIterator out_edges(edge->from(graph), graph);
+	while (out_edges.hasNext()) {
+		sta::Edge *other = out_edges.next();
+		if (other->to(graph)->pin() != to || other->sense() != edge->sense())
+			continue;
+		if (!disabled.contains(other))
+			return false;
+		same_sense++;
+	}
+	return same_sense > 1;
+}
+
+// Whole sense disables that write_sdc omits
+int tclSameSenseDisables(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
+{
+	if (wrongArgCount(interp, objc, objv, 1, 1, "mode"))
+		return TCL_ERROR;
+	sta::Mode *mode = the_sta->findMode(Tcl_GetString(objv[1]));
+	if (!mode) {
+		Tcl_SetObjResult(interp, Tcl_NewStringObj("no such mode", -1));
+		return TCL_ERROR;
+	}
+	const sta::EdgeSet *disabled = mode->sdc()->disabledEdges();
+	Tcl_Obj *list = Tcl_NewListObj(0, nullptr);
+	// Disabled edges imply a graph, no need to build one
+	sta::Graph *graph = the_sta->graph();
+	for (sta::Edge *edge : *disabled) {
+		if (!isWholeSenseDisable(edge, *disabled, graph))
+			continue;
+		Tcl_Obj *item = handleList({ysta::Handle(edge->from(graph)->pin()), ysta::Handle(edge->to(graph)->pin())});
+		Tcl_ListObjAppendElement(nullptr, item, Tcl_NewStringObj(sta::to_string(edge->sense()).c_str(), -1));
+		Tcl_ListObjAppendElement(nullptr, list, item);
+	}
+	Tcl_SetObjResult(interp, list);
+	return TCL_OK;
 }
 
 // no path into the pin comes from an end that is no target
@@ -456,6 +567,8 @@ void addMovedEnds(const SdcObjectRef &ref, PathSide side, MovedEnds &found, Seen
 {
 	bool was_end = side == PathSide::Start ? ref.was_start : ref.was_end;
 	for (ysta::Handle handle : ref.objects()) {
+		if (tieOf(handle) != Netlist::Net::Const::None)
+			continue; // dropTied took it out
 		bool is_moved_end = ref.kind == SdcObjectRef::Kind::Pin && was_end && !isPathEnd(handle, side);
 		if (!is_moved_end) {
 			handleList({handle}, found.kept);
@@ -481,21 +594,30 @@ int tclMissing(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 
 int tclLoss(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 {
-	if (wrongArgCount(interp, objc, objv, 3, 3, "failed error script"))
+	if (wrongArgCount(interp, objc, objv, 3, 4, "failed error script ?drop_reason?"))
 		return TCL_ERROR;
 	int failed = 0;
 	if (Tcl_GetBooleanFromObj(interp, objv[1], &failed) != TCL_OK)
 		return TCL_ERROR;
 	std::string reason = lossReason(the_sta->loss, failed, Tcl_GetString(objv[2]));
-	bool is_dropped = reason.empty() && the_sta->loss.vacuous;
+	// A drop reason drops a command that ran, see note_overrides
+	bool is_dropped = reason.empty() && (the_sta->loss.vacuous || objc == 5);
+	// Dropping some objects changes the command too
+	bool drops_tied = reason.empty() && !is_dropped && !the_sta->loss.tied.empty();
+	std::string tied = the_sta->loss.tied;
 	the_sta->loss = {};
+	if (!reason.empty() && !tied.empty())
+		reason += ", dropped" + tied + " on a constant";
 	std::string script = namedText(Tcl_GetString(objv[3]));
 	if (!reason.empty())
 		log_warning("opensta_net: sync: `%s` lost or changed: %s\n", script.c_str(), reason.c_str());
 	if (is_dropped) {
-		log("opensta_net: sync: `%s` dropped: the new logic has no path of it\n", script.c_str());
+		const char *drop_reason = objc == 5 ? Tcl_GetString(objv[4]) : "the new logic has no path of it";
+		log("opensta_net: sync: `%s` dropped: %s\n", script.c_str(), drop_reason);
 		the_sta->dropped++;
 	}
+	if (drops_tied)
+		log("opensta_net: sync: `%s` dropped%s from it: on a constant\n", script.c_str(), tied.c_str());
 	Tcl_SetObjResult(interp, Tcl_NewBooleanObj(!reason.empty()));
 	return TCL_OK;
 }

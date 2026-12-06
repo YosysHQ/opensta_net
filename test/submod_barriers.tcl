@@ -9,5 +9,5 @@ yosys submod -name grp {top/t:$barrier}
 check_eq [lost_cmds [log_of opensta_net]] {}
 set sdc [written_sdc]
 check_eq [count_lines $sdc {set_min_delay -through [get_pins {u_inv1/Y}] 0.1000}] 1
-check_eq [count_lines $sdc {set_max_delay -through [get_nets {grp/n2}] 5.0000}] 1
+check_eq [count_lines $sdc {set_max_delay -through [get_nets {grp/n1}] 5.0000}] 1
 check_eq [count_lines $sdc {set_false_path -through [get_pins {u_inv2/A}]}] 1

@@ -10,3 +10,5 @@ check_eq [count_lines $log {* sourced  .}] 1
 yosys add -wire w top
 check_eq [sync_losses [log_of opensta_net]] 0
 check_eq [count_lines [written_sdc] {set_false_path -through [get_pins {u_inv1/Y}]}] 1
+# A later message doesn't name a sourced file
+check_eq [count_lines [error_of {log_of opensta_net -eval set_clock_uncertainty}] {*Error 420: missing uncertainty value.}] 1

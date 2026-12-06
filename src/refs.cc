@@ -55,6 +55,17 @@ void makeRefs(const ysta::TokenIndexes &tokens)
 	}
 }
 
+// -through objects keep each scope their net reaches, see keeps_reach
+void markThroughRefs()
+{
+	if (!tclEval("::ysta::through_tokens"))
+		return;
+	for (const std::string &word : tclWords(Tcl_GetObjResult(the_sta->tclInterp()))) {
+		if (SdcObjectRef *ref = tokenRef(word))
+			ref->keeps_reach = true;
+	}
+}
+
 std::vector<TrackedRef *> trackedRefs()
 {
 	std::vector<TrackedRef *> tracked;

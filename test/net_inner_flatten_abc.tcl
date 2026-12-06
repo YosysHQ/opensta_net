@@ -1,4 +1,5 @@
-# a net on a port of a scope survives flatten and abc in one epoch
+# A -through scope port net survives flatten and abc in one epoch
+# Its net reaches u0 and u1, so flatten keeps both
 source test/lib/check.tcl
 yosys read_verilog test/data/two_blocks.v
 yosys hierarchy -top top
@@ -15,4 +16,4 @@ check_eq [list [paths u0/r_reg t_reg] [paths u0/r_reg u1/r_reg]] {1 0}
 yosys flatten
 yosys abc -liberty $nangate
 check_eq [lost_cmds [log_of opensta_net]] {}
-check_eq [list [paths u0.r_reg t_reg] [paths u0.r_reg u1/r_reg]] {1 0}
+check_eq [list [paths u0/r_reg t_reg] [paths u0/r_reg u1/r_reg]] {1 0}

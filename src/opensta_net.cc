@@ -100,6 +100,8 @@ void bootTcl()
 	Tcl_CreateObjCommand(interp, "ysta::resolve", tclResolve, nullptr, nullptr);
 	Tcl_CreateObjCommand(interp, "ysta::moved_ends", tclMovedEnds, nullptr, nullptr);
 	Tcl_CreateObjCommand(interp, "ysta::moved_arc", tclMovedArc, nullptr, nullptr);
+	Tcl_CreateObjCommand(interp, "ysta::buffered_edges", tclBufferedEdges, nullptr, nullptr);
+	Tcl_CreateObjCommand(interp, "ysta::same_sense_disables", tclSameSenseDisables, nullptr, nullptr);
 	Tcl_CreateObjCommand(interp, "ysta::missing", tclMissing, nullptr, nullptr);
 	Tcl_CreateObjCommand(interp, "ysta::loss", tclLoss, nullptr, nullptr);
 	if (getenv("OPENSTA_NET_CONFORMANCE") != nullptr)
@@ -186,7 +188,8 @@ void sourceFile(const std::string &file, const std::string &command, const std::
 
 void evalTcl(const std::string &cmd)
 {
-	bool ok = tclEval(cmd);
+	// Clear the file name include_file leaves for sta_warn
+	bool ok = tclEval("info script {}\n" + cmd);
 	const char *result = Tcl_GetStringResult(the_sta->tclInterp());
 	if (!ok)
 		log_cmd_error("OpenSTA tcl error: %s\n", result);

@@ -8,6 +8,6 @@ yosys hierarchy -top top
 yosys cd top; yosys rename pa {$a}; yosys rename pb {$b}; yosys rename t {$t}; yosys cd
 yosys opensta_net -liberty test/data/simple.lib -link
 set_disable_timing [get_cells {$a/s/c}]
-yosys flatten -noscopeinfo
+yosys flatten
 check_eq [sync_losses [log_of opensta_net]] 0
 check_eq [count_lines [written_sdc] {set_disable_timing [get_cells {$a/s/c}]}] 1

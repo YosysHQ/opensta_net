@@ -19,8 +19,7 @@ namespace eval ::ysta {
 	# a kept command keeps the later ones of its family, so the order stays
 	variable families {
 		set_input_delay in unset_input_delay in set_output_delay out unset_output_delay out
-		set_max_delay path set_min_delay path unset_path_exceptions path set_load load
-		set_power_activity power unset_power_activity power
+		set_load load set_power_activity power unset_power_activity power
 		set_disable_inferred_clock_gating icg unset_disable_inferred_clock_gating icg
 	}
 	variable unwritten_cmds {set_clock_gating_check set_disable_inferred_clock_gating set_wire_load_model
@@ -29,10 +28,14 @@ namespace eval ::ysta {
 	variable unwritten_options {
 		set_input_delay {-network_latency_included -source_latency_included}
 		set_output_delay {-network_latency_included -source_latency_included}
-		set_max_delay -probe set_min_delay -probe set_load -subtract_pin_load
+		set_load -subtract_pin_load
 	}
 	variable path_cmds {set_false_path set_multicycle_path set_max_delay set_min_delay set_path_margin group_path}
 	variable path_end_options {-from -to -rise_from -fall_from -rise_to -fall_to}
+	# A later one on the same points removes the earlier, see note_overrides
+	variable overriding_cmds {set_multicycle_path set_max_delay set_min_delay set_path_margin}
+	# Points the running script set, see path_points
+	variable ran_points {}
 	# wire_as per command, see WireAs in constraints.h
 	variable wire_as_by_cmd {
 		set_disable_timing edges set_case_analysis driven set_logic_zero driven set_logic_one driven
@@ -58,9 +61,36 @@ proc ::ysta::record {cmd code result op} {
 proc ::ysta::keep {name cmd named} {
 	set family [list [::sta::cmd_mode_name]]
 	if {[dict exists $::ysta::families $name]} { lappend family [dict get $::ysta::families $name] }
+	if {$name in {set_input_delay set_output_delay}} { drop_replaced $family $cmd }
 	set family_is_kept [expr {[llength $family] == 2 && [lsearch -exact -index 0 $::ysta::kept $family] >= 0}]
 	if {!$family_is_kept && ![unwritten $name $cmd]} return
 	lappend ::ysta::kept [list $family [activity_as_density [lreplace $named 0 0 $name]]]
+}
+# Drop kept delays that a new port delay replaces
+# Else a replay that loses it brings them back
+proc ::ysta::drop_replaced {family cmd} {
+	if {[lsearch -exact -index 0 $::ysta::kept $family] < 0} return
+	lassign [port_delay_words $cmd] args add_delay
+	if {$add_delay} return
+	set ports [lindex $args end]
+	# Keep the family from its first unwritten command on, like a replay
+	set started 0
+	set ::ysta::kept [lmap item $::ysta::kept {
+		lassign $item item_family item_cmd
+		if {$item_family eq $family} {
+			set others [lmap port [lindex [port_delay_words $item_cmd] 0 end] { if {$port in $ports} continue; set port }]
+			if {$others eq {} || (!$started && ![unwritten [lindex $item_cmd 0] $item_cmd])} continue
+			set started 1
+		}
+		set item
+	}]
+}
+# Positional words of a port delay and its -add_delay flag
+proc ::ysta::port_delay_words {cmd} {
+	set args [lrange $cmd 1 end]
+	::sta::parse_key_args [lindex $cmd 0] args keys {-clock -reference_pin} \
+		flags {-rise -fall -max -min -clock_fall -add_delay -source_latency_included -network_latency_included} 0
+	list $args [info exists flags(-add_delay)]
 }
 proc ::ysta::unwritten {name cmd} {
 	# a rebuild drops the set_property of these objects, so we keep it
@@ -120,6 +150,26 @@ proc ::ysta::undo_hier_disables {} {
 	::sta::set_cmd_scene $scene
 	::sta::set_cmd_mode $cmd_mode
 }
+# -filter line for a whole sense disable
+proc ::ysta::edge_disable_line {from to sense} {
+	return "set_disable_timing \[get_timing_edges -from \[get_pins {[get_full_name $from]}\] -to \[get_pins {[get_full_name $to]}\] -filter {sense == $sense}\]"
+}
+# A partial sense disable has no -filter line
+proc ::ysta::warn_partial_edge_disables {cmd code result op} {
+	set lines {}
+	foreach edge [regexp -all -inline {\m_[0-9a-f]+_p_Edge\M} $cmd] {
+		set edges [::get_timing_edges -from [$edge from_pin] -to [$edge to_pin]]
+		if {[llength $edges] < 2} continue
+		set edges [::sta::filter_timing_arcs "sense == [$edge sense]" $edges]
+		set disabled [lsearch -all -exact [lmap other $edges { $other is_disabled_constraint }] 1]
+		if {$disabled eq {} || [llength $disabled] == [llength $edges]} continue
+		dict set lines [edge_disable_line [$edge from_pin] [$edge to_pin] [$edge sense]] {}
+	}
+	foreach line [dict keys $lines] {
+		::sta::sta_warn 2932 "write_sdc cannot write a disable of some edges of $line, a rebuild drops it."
+	}
+}
+foreach cmd {set_disable_timing unset_disable_timing} { trace add execution ::sta::$cmd leave ::ysta::warn_partial_edge_disables }
 proc ::ysta::clear {} {
 	array unset ::ysta::live_handles
 	foreach name {kept captured} { set ::ysta::$name {} }
@@ -138,14 +188,21 @@ proc ::ysta::split_commands {text} {
 	if {[string trim $script] ne {}} { lappend commands $script }
 	return $commands
 }
-# write_sdc writes -name raw as the first option, we brace it up to the next one
+# Brace the raw -name up to the next option
+# The raw clock of set_clock_uncertainty gets a getter
 proc ::ysta::braced_name {script} {
 	# joined first, else a line continuation after the name gets into the braces
 	set script [string trim [string map {"\\\n" " "} $script]]
-	if {![regexp -indices {^\S+ -name } $script head]} { return $script }
-	set from [expr {[lindex $head 1] + 1}]
+	if {[regexp {^(set_clock_uncertainty (?:-setup |-hold )?\S+) ([^[].*)$} $script -> head clock]} {
+		set script "$head \[get_clocks [list $clock]\]"
+	}
+	if {![regexp {^(\S+) -name } $script head cmd]} { return $script }
+	set from [string length $head]
 	set to [string length $script]
-	if {[regexp -indices -start $from {\s+[-\[]} $script next]} { set to [lindex $next 0] }
+	# A name with an option of its command still gets cut
+	set next_by_cmd {create_clock add|period create_generated_clock add|source
+		set_clock_groups asynchronous|logically_exclusive|physically_exclusive group_path (rise_|fall_)?(from|through|to)}
+	if {[regexp -indices -start $from "\\s+-([dict get $next_by_cmd $cmd])\\M" $script next]} { set to [lindex $next 0] }
 	return [string replace $script $from $to-1 [list [string range $script $from $to-1]]]
 }
 proc ::ysta::written_scripts {mode} {
@@ -183,6 +240,14 @@ proc ::ysta::tightest_last {commands} {
 	foreach place $places sorted [lsort -real -index 0 $by_tightness] { lset commands $place [lindex $sorted 1] }
 	return $commands
 }
+# Tokens of commands with any -through, see keeps_reach
+proc ::ysta::through_tokens {} {
+	set words {}
+	foreach item [lsearch -all -inline -regexp -index 1 $::ysta::captured {\s-(rise_|fall_)?through\s}] {
+		lappend words {*}[regexp -all -inline {__ysta_tok_\d+} [lindex $item 1]]
+	}
+	return $words
+}
 # an error keeps the last capture
 proc ::ysta::capture {args} {
 	set written {}
@@ -190,13 +255,6 @@ proc ::ysta::capture {args} {
 		foreach script [written_scripts $mode] { lappend written [list $mode $script] }
 	}
 	set written [tightest_last $written]
-	# a kept unset_path_exceptions must not remove a written exception, only these run after the kept commands
-	set late {}
-	set exceptions {^(set_false_path|set_multicycle_path|set_path_margin|group_path)\M}
-	if {[lsearch -glob -index 1 $::ysta::kept unset_path_exceptions*] >= 0} {
-		set late [lsearch -all -inline -regexp -index 1 $written $exceptions]
-		set written [lsearch -all -inline -not -regexp -index 1 $written $exceptions]
-	}
 	# a kept command runs after the written ones, so the apply keeps only it again
 	# named gives out token numbers too, so it stays after written_scripts
 	set kept {}
@@ -204,7 +262,7 @@ proc ::ysta::capture {args} {
 		set mode [lindex $item 0 0]
 		if {$mode in $args} { lappend kept [list $mode [named [lindex $item 1]]] }
 	}
-	set ::ysta::captured [list {*}$written {*}$kept {*}$late]
+	set ::ysta::captured [list {*}$written {*}$kept]
 }
 
 # get_full_name of a pin, a cell, a net or a top port gives a token in a capture
@@ -266,14 +324,22 @@ proc ::ysta::edges_between {froms tos} {
 	}
 	return $edges
 }
-# write_sdc writes an edge disable as -from pin -to pin
-proc ::ysta::sdc::get_timing_edges {from_flag froms to_flag tos} {
+# Edge disables come as -from pin -to pin with an optional -filter
+# Lib cell arc disables come as -of_objects
+proc ::ysta::sdc::get_timing_edges {args} {
+	if {[lindex $args 0] eq "-of_objects"} { return [::get_timing_edges {*}$args] }
+	lassign $args from_flag froms to_flag tos filter_flag filter
 	set edges [::ysta::edges_between [::ysta::resolve $froms] $tos]
 	# a start behind new clock logic, the edges of the starts that it clocks
 	if {$edges eq {}} {
 		set starts [get_fanout -from [::ysta::resolve $froms] -flat -endpoints_only -trace_arcs all]
-		set edges [::ysta::edges_between $starts $tos]
+		# A fanout -to pin is a load, so skip its check edges
+		set is_load [lmap to [::ysta::resolve $tos] { expr {$to in $starts} }]
+		if {1 ni $is_load} { set edges [::ysta::edges_between $starts $tos] }
 	}
+	# New one-input cells can sit on the wire edge, see appendBufferedEdges
+	if {$edges eq {}} { set edges [::ysta::buffered_edges $froms $tos] }
+	if {$filter_flag eq "-filter"} { set edges [::sta::filter_timing_arcs $filter $edges] }
 	if {$edges eq {}} { error "no timing edge between the pins" }
 	return $edges
 }
@@ -312,8 +378,9 @@ proc ::ysta::with_word {commands word moved} {
 }
 proc ::ysta::has_token {word} { expr {[string first __ysta_ $word] >= 0} }
 # a path has no constant pin
-proc ::ysta::tie_as {cmd value} {
-	if {$cmd in $::ysta::path_cmds} { return nopath }
+proc ::ysta::tie_as {cmd value option} {
+	# group_path keeps a tied -through, stock groups by ends only
+	if {$cmd in $::ysta::path_cmds && ($cmd ne "group_path" || ![string match *through $option])} { return nopath }
 	if {$cmd ne "set_case_analysis"} { return keep }
 	switch -- $value { 0 - zero { return zero } 1 - one { return one } default { return edge } }
 }
@@ -322,7 +389,6 @@ proc ::ysta::run {cmd args} {
 	if {$cmd eq "set_disable_timing" && [llength $args] > 1 && [has_token $cell]} {
 		return [uplevel #0 [linsert [moved_arc $cell [lrange $args 0 end-1]] 0 ::sta::$cmd]]
 	}
-	set tie_as [tie_as $cmd [lindex $args 0]]
 	set commands {{}}
 	# every word resolves before the first error stops the command, so the loss sees all lost objects
 	foreach word $args {
@@ -334,7 +400,7 @@ proc ::ysta::run {cmd args} {
 			if {[has_token $word]} {
 				set is_path_end [expr {$cmd in $::ysta::path_cmds && $option in $::ysta::path_end_options}]
 				# resolve first, so a vacuous moved end does not hide a lost object of the word
-				set resolved [resolve $word [wire_as $cmd $option] $tie_as]
+				set resolved [resolve $word [wire_as $cmd $option] [tie_as $cmd [lindex $args 0] $option]]
 				if {$is_path_end} { set moved [moved_end_words $option $word] }
 				set word $resolved
 				# a pin with several loads behind its barrier is one clock, the command takes one
@@ -345,21 +411,93 @@ proc ::ysta::run {cmd args} {
 		set commands [with_word $commands $word $moved]
 	}
 	if {[info exists first_error]} { error $first_error }
+	# A -net delay joins two cells, so it stays whole
+	if {$cmd eq "set_assigned_check" || "-cell" in $args} { set commands [concat {*}[lmap words $commands { per_cell $words }]] }
+	# Stock set_property takes one object, a copied cell gives two
+	if {$cmd eq "set_property" && [llength [lindex $commands 0 0]] > 1} {
+		set commands [lmap object [lindex $commands 0 0] { lreplace [lindex $commands 0] 0 0 $object }]
+	}
+	if {$cmd in {set_assigned_check set_assigned_delay}} { return [run_arc_delays $cmd $commands] }
 	# sdc_file_line of OpenSTA reads the text of each command on the stack as a list, so no {*} here
-	foreach words $commands { uplevel #0 [linsert $words 0 ::sta::$cmd] }
+	foreach words $commands {
+		uplevel #0 [linsert $words 0 ::sta::$cmd]
+		if {$cmd in $::ysta::overriding_cmds} { lappend ::ysta::ran_points [path_points $cmd $words] }
+	}
+}
+# Mode, command, matched flags and sorted path objects
+proc ::ysta::path_points {cmd words} {
+	set points [list [::sta::cmd_mode_name] $cmd]
+	for {set at 0} {$at < [llength $words]} {incr at} {
+		set word [lindex $words $at]
+		if {$word in {-setup -hold -rise -fall}} { lappend points $word }
+		if {[regexp {^-(rise_|fall_)?(from|through|to)$} $word]} { lappend points $word [lsort -unique [lindex $words [incr at]]] }
+	}
+	return $points
+}
+# A cell copy shares the input pin refs, see ownPins
+# Stock needs an arc for each pin pair, so each cell runs alone
+proc ::ysta::per_cell {words} {
+	set cells {}
+	foreach word $words {
+		if {[::sta::is_object [lindex $word 0]]} { foreach pin $word { dict set cells [$pin instance] {} } }
+	}
+	set commands {}
+	foreach cell [dict keys $cells] {
+		set cell_words {}
+		foreach word $words {
+			if {[::sta::is_object [lindex $word 0]]} { set word [lmap pin $word { if {[$pin instance] ne $cell} continue; set pin }] }
+			lappend cell_words $word
+		}
+		# A copy drives a new wire, so it has no -to pin
+		if {{} ni $cell_words} { lappend commands $cell_words }
+	}
+	# If no cell has all pin words, stock reports the loss
+	if {$commands eq {}} { return [list $words] }
+	return $commands
+}
+# Hold arc writes, stock stops midway at a missing arc
+proc ::ysta::run_arc_delays {cmd commands} {
+	set ::ysta::arc_delays {}
+	rename ::sta::set_arc_delay ::ysta::set_arc_delay_now
+	proc ::sta::set_arc_delay {args} { lappend ::ysta::arc_delays $args }
+	try {
+		foreach words $commands { uplevel #0 [linsert $words 0 ::sta::$cmd] }
+	} finally {
+		rename ::sta::set_arc_delay {}
+		rename ::ysta::set_arc_delay_now ::sta::set_arc_delay
+	}
+	foreach arc_delay $::ysta::arc_delays { ::sta::set_arc_delay {*}$arc_delay }
 }
 proc ::ysta::run_scripts {space scripts} {
 	set lost 0
+	set by_points {}
 	foreach item $scripts {
 		lassign $item mode text
 		if {![mode_exists $mode]} continue
 		::sta::set_cmd_mode $mode
+		set ::ysta::ran_points {}
 		set failed [catch {namespace eval $space $text} error]
 		# one line for the log text, a user word of a kept script can have a backslash-newline
 		set log_text [string trim [regsub -all {\s+} [string map {"\\\n" " "} $text] { }]]
 		incr lost [loss $failed $error $log_text]
+		set by_points [note_overrides $by_points $log_text]
 	}
 	return $lost
+}
+# A later command on the same points drops the earlier
+proc ::ysta::note_overrides {by_points log_text} {
+	foreach points [lsort -unique $::ysta::ran_points] {
+		if {[dict exists $by_points $points]} { loss 0 {} [dict get $by_points $points] "a later command on the same paths overrides it" }
+		dict set by_points $points $log_text
+	}
+	return $by_points
+}
+# A raw name with no object counts as lost
+proc ::ysta::not_found {cmd op} {
+	lassign $cmd - id message
+	if {$id ni {101 138} || ![regexp {'(.*)'} $message -> name]} return
+	missing $name
+	resolve {}
 }
 proc ::ysta::apply {} {
 	set scene [::sta::cmd_scene]
@@ -368,11 +506,16 @@ proc ::ysta::apply {} {
 	set script [info script]
 	info script {}
 	set ::ysta::kept {}
-	set lost [run_scripts ::ysta::sdc $::ysta::captured]
+	trace add execution ::sta::sta_warn enter ::ysta::not_found
+	try {
+		set lost [run_scripts ::ysta::sdc $::ysta::captured]
+	} finally {
+		trace remove execution ::sta::sta_warn enter ::ysta::not_found
+		info script $script
+	}
 	# the scene sets its own mode
 	::sta::set_cmd_scene $scene
 	::sta::set_cmd_mode $cmd_mode
-	info script $script
 	# a new clock can get the handle word of an old one, so the handles that the scripts got do not stay
 	array unset ::ysta::live_handles
 	return $lost
@@ -395,24 +538,34 @@ foreach {why cmds} {
 } { foreach cmd $cmds { proc ::sta::$cmd {args} [list error "Error: 2929 [regsub {_cmd$} $cmd {}]: $why"] } }
 
 # Sdc::clear keeps the resistance and voltage of nets of an earlier network, we drop their stale name lines
-# and add the hierarchical pin disables that write_sdc omits, last for the token order
+# and add the hier pin and edge disables write_sdc omits, last for the token order
 proc ::ysta::fix_written_sdc {path gzip mode leaf} {
 	set in [open $path rb]
 	if {$gzip} { zlib push gunzip $in }
-	set lines [split [string trimright [read $in] \n] \n]
+	set text [string trimright [read $in] \n]
 	close $in
-	set kept [lsearch -all -inline -not -glob $lines *__ysta_stale*]
+	# -probe goes before the value, see make_path_delay
+	set fixed [regsub -all -line { (\S+) (-comment \{)__ysta_probe} $text { -probe \1 \2}]
+	set fixed [regsub -all -line {( -probe \S+) -comment \{\}$} $fixed {\1}]
+	set kept [lsearch -all -inline -not -glob [split $fixed \n] *__ysta_stale*]
 	# -map_hpins writes leaf pins only
 	if {!$leaf} {
 		foreach item [lsearch -all -inline -exact -index 0 $::ysta::hier_disables $mode] {
 			lappend kept "set_disable_timing \[get_pins {[get_full_name [lindex $item 1]]}\]"
 		}
 	}
-	if {$kept eq $lines} return
+	lappend kept {*}[lsort -unique [lmap item [same_sense_disables $mode] { edge_disable_line {*}$item }]]
+	if {$kept eq [split $text \n]} return
 	set out [open $path wb]
 	if {$gzip} { zlib push gzip $out }
 	puts $out [join $kept \n]
 	close $out
+}
+# Mark -probe in the comment for fix_written_sdc
+if {[catch {rename ::sta::make_path_delay ::sta::ysta_make_path_delay} err]} { error "cannot wrap make_path_delay: $err" }
+proc ::sta::make_path_delay {from thrus to min_max ignore_clk_latency break_path delay comment} {
+	if {!$break_path} { set comment __ysta_probe$comment }
+	::sta::ysta_make_path_delay $from $thrus $to $min_max $ignore_clk_latency $break_path $delay $comment
 }
 if {[catch {rename ::sta::write_sdc_cmd ::sta::ysta_write_sdc_cmd} err]} { error "cannot wrap write_sdc_cmd: $err" }
 proc ::sta::write_sdc_cmd {filename mode leaf compatible digits gzip no_timestamp} {

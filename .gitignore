@@ -2,3 +2,4 @@
 conformance/out/
 test/out/
 src/trace.inc
+fuzz/out/

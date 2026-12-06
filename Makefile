@@ -46,7 +46,11 @@ test: opensta_net.so
 	bash test/run.sh
 	bash conformance/run.sh
 
+.PHONY: fuzz
+fuzz: opensta_net.so
+	YOSYS=$(YOSYS) FZ_LIB=$(STA_ROOT)/test/nangate45/Nangate45_typ.lib python3 fuzz/fuzz.py fuzz/out 1 200
+
 .PHONY: clean
 clean:
 	rm -f opensta_net.so src/trace.inc
-	rm -rf conformance/out test/out
+	rm -rf conformance/out test/out fuzz/out

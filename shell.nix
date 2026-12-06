@@ -6,5 +6,6 @@ pkgs.mkShell {
     tcl tclreadline
     eigen zlib cudd spdlog
     gtest
+    python3
   ];
 }

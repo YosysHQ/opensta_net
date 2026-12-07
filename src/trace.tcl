@@ -315,7 +315,10 @@ proc ::ysta::sdc::list {args} { concat {*}$args }
 # write_sdc writes a clock name raw in braces, find_clock takes the exact name, a list goes on without a lost clock
 proc ::ysta::sdc::get_clocks {name} { ::ysta::exact ::sta::find_clock $name }
 # write_sdc starts with current_design top, the design stays
-proc ::ysta::sdc::current_design {args} {}
+# with no name it gives the top for a design rule like set_max_fanout
+proc ::ysta::sdc::current_design {args} {
+	if {$args eq {}} { return [::current_design] }
+}
 # the word of tokens resolves again for each pin, so a lost object is in the loss text once per pin
 proc ::ysta::edges_between {froms tos} {
 	set edges {}

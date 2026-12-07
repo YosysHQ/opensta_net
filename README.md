@@ -83,4 +83,8 @@ Barriers go into the module, so a constraint on one instance slows down optimiza
 bash test/run.sh         # all tests
 bash test/run.sh flatten # one test
 make test                # also the OpenSTA conformance suite
+# fuzzing
+make fuzz                                  # seeds 1 to 200 in fuzz/out
+python3 fuzz/fuzz.py out 1 1000 --jobs 12  # keeps each failing case in out/<seed>, the finding is in fail.txt
+python3 fuzz/fuzz.py out 7                 # seed 7, replays a kept out/7
 ```

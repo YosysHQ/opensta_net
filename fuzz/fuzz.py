@@ -25,6 +25,10 @@ LIB = os.environ.get(
 TIMEOUT = 900
 TOLERANCE = 1e-3
 
+# every module has these ports, instances pass them through
+FIXED = ("clk", "clk2", "rst")
+
+# a latch is a gate whose G takes a clock
 GATES = {
     "INV": ("A", "ZN"),
     "BUF": ("A", "Z"),
@@ -35,7 +39,11 @@ GATES = {
     "XOR2": ("A B", "Z"),
     "AOI21": ("A B1 B2", "ZN"),
     "MUX2": ("A B S", "Z"),
+    "DLH": ("D G", "Q"),
 }
+
+# flop -> its reset or set pin connection
+FLOPS = {"DFF": "", "DFFR": ", .RN(rst)", "DFFS": ", .SN(rst)"}
 
 PROTOCOL = """set fz_failed [catch {%s} fz_message]
 puts "@@ $fz_failed [string map {\\n { }} $fz_message]"
@@ -151,6 +159,8 @@ class Generator:
     def __init__(self, rng):
         self.rng = rng
         self.ports, self.leaves, self.children = {}, {}, {}
+        # most seeds are small
+        self.scale = rng.choice([1, 1, 1, 2, 5])
 
     def verilog(self):
         names = [f"m{i}" for i in range(self.rng.randint(1, 3), 0, -1)] + ["top"]
@@ -160,10 +170,10 @@ class Generator:
         self.count += 1
         return f"{prefix}{self.count}"
 
-    def wire(self, prefix):
+    def wire(self, prefix, width=1):
         name = self.fresh(prefix)
-        self.body.append(f"wire {name};")
-        self.sources.append(name)
+        self.body.append(f"wire {bus(width)}{name};")
+        self.sources += [name] if width == 1 else bus_bits(name, width)
         return name
 
     def source(self):
@@ -174,30 +184,36 @@ class Generator:
     def module(self, name, later):
         rng = self.rng
         self.count, self.body, self.sources = 0, [], []
-        ports = [("input", "clk", 1)]
+        self.clocks = ["clk", "clk2"]
+        ports = [("input", port, 1) for port in FIXED]
         ports += [("input", f"in{i}", 1) for i in range(rng.randint(1, 4))]
         ports += [("input", "bi", rng.randint(2, 4))] if rng.random() < 0.3 else []
         ports += [("output", f"out{i}", 1) for i in range(rng.randint(1, 3))]
         ports += [("output", "bo", rng.randint(2, 4))] if rng.random() < 0.3 else []
-        for dir, port, width in ports[1:]:
+        for dir, port, width in ports[len(FIXED) :]:
             if dir == "input":
                 self.sources += [port] if width == 1 else bus_bits(port, width)
         inputs = len(self.sources)
         self.leaves[name], self.children[name] = [], []
         flops = [
-            (self.fresh("r"), self.wire("q"), self.wire("qn"))
-            for _ in range(rng.randint(0, 3))
+            (self.fresh("r"), rng.choice(list(FLOPS)), self.wire("q"), self.wire("qn"))
+            for _ in range(rng.randint(0, 3 * self.scale))
         ]
         for child in later:
             for _ in range(int(rng.random() < 0.4) + int(name == "top")):
                 self.instance(name, child)
-        for _ in range(rng.randint(3, 12)):
+        for _ in range(rng.randint(3, 12 * self.scale)):
             self.gate(name, rng.choice(list(GATES)))
-        for flop, q, qn in flops:
-            self.body.append(
-                f"DFF_X1 {flop} (.CK(clk), .Q({q}), .QN({qn}), .D({self.source()}));"
-            )
-            self.leaves[name].append((flop, "DFF"))
+        if rng.random() < 0.5:
+            pins = f".CK(clk), .E({self.source()}), .SE(1'b0), .GCK(gck)"
+            self.body += ["wire gck;", f"CLKGATETST_X1 cg ({pins});"]
+            self.leaves[name].append(("cg", "CLKGATETST"))
+            self.clocks.append("gck")
+        for flop, family, q, qn in flops:
+            clock, d = rng.choice(self.clocks), self.source()
+            pins = f".CK({clock}), .Q({q}), .QN({qn}), .D({d}){FLOPS[family]}"
+            self.body.append(f"{family}_X1 {flop} ({pins});")
+            self.leaves[name].append((flop, family))
         # top outputs never take a top input directly
         inner = self.sources[inputs:] if name == "top" else self.sources
         for dir, port, width in ports:
@@ -205,21 +221,18 @@ class Generator:
                 for bit in [port] if width == 1 else bus_bits(port, width):
                     self.body.append(f"assign {bit} = {rng.choice(inner)};")
         self.ports[name] = ports
-        decls = [
-            f"{dir} {f'[{width - 1}:0] ' if width > 1 else ''}{port}"
-            for dir, port, width in ports
-        ]
+        decls = [f"{dir} {bus(width)}{port}" for dir, port, width in ports]
         body = "\n".join(self.body)
         return f"module {name} ({', '.join(decls)});\n{body}\nendmodule\n"
 
     def instance(self, name, child):
-        pins = [".clk(clk)"]
-        for dir, port, width in self.ports[child][1:]:
-            conns = [
-                self.source() if dir == "input" else self.wire("w")
-                for _ in range(width)
-            ]
-            pins.append(f".{port}({{{', '.join(conns)}}})")
+        pins = [f".{port}({port})" for port in FIXED]
+        for dir, port, width in self.ports[child][len(FIXED) :]:
+            if dir == "input":
+                conn = f"{{{', '.join(self.source() for _ in range(width))}}}"
+            else:
+                conn = self.wire("w", width)
+            pins.append(f".{port}({conn})")
         inst = self.fresh("s")
         self.body.append(f"{child} {inst} ({', '.join(pins)});")
         self.children[name].append((inst, child))
@@ -227,7 +240,10 @@ class Generator:
     def gate(self, name, family):
         inputs, output = GATES[family]
         gate = self.fresh("u")
-        pins = [f".{pin}({self.source()})" for pin in inputs.split()]
+        pins = []
+        for pin in inputs.split():
+            source = self.rng.choice(self.clocks) if pin == "G" else self.source()
+            pins.append(f".{pin}({source})")
         pins.append(f".{output}({self.wire('n')})")
         self.body.append(f"{family}_X1 {gate} ({', '.join(pins)});")
         self.leaves[name].append((gate, family))
@@ -241,25 +257,48 @@ class Generator:
     def sdc(self):
         rng = self.rng
         leaves = self.paths()
-        flops = [path for path, family in leaves if family == "DFF"]
-        gates = [(path, family) for path, family in leaves if family != "DFF"]
-        inputs = [
+        flops = [path for path, family in leaves if family in FLOPS]
+        gates = [(path, family) for path, family in leaves if family in GATES]
+        gated = [path for path, family in leaves if family == "CLKGATETST"]
+        inputs = ["rst"] + [
             port if width == 1 else f"{port}[*]"
-            for dir, port, width in self.ports["top"][1:]
+            for dir, port, width in self.ports["top"][len(FIXED) :]
             if dir == "input"
         ]
+        ports = f"[get_ports {{{' '.join(inputs)}}}]"
+        small = rng.randint(0, 9) / 100
         lines = [
             f"create_clock -name clk -period {rng.choice([0.3, 0.5, 1.0])} [get_ports clk]",
-            f"set_input_delay {rng.randint(0, 9) / 100} -clock clk [get_ports {{{' '.join(inputs)}}}]",
+            f"create_clock -name clk2 -period {rng.choice([0.3, 0.5, 1.0])} [get_ports clk2]",
+            f"set_input_delay {rng.randint(0, 9) / 100} -clock clk {ports}",
             f"set_output_delay {rng.randint(0, 9) / 100} -clock clk [all_outputs]",
             "set_load 0.01 [all_outputs]",
         ]
+        if gated and rng.random() < 0.5:
+            pin = f"{rng.choice(gated)}/GCK"
+            lines.append(
+                f"create_generated_clock -name gclk -source [get_ports clk] -divide_by 1 [get_pins {pin}]"
+            )
+        extras = [
+            "set_clock_groups -asynchronous -group clk -group clk2",
+            f"set_clock_uncertainty {small} [all_clocks]",
+            f"set_clock_latency {small} [get_clocks clk]",
+            f"set_driving_cell -lib_cell BUF_X1 {ports}",
+            f"set_input_transition {small} {ports}",
+            f"set_case_analysis {rng.randint(0, 1)} [get_ports {{{rng.choice(inputs)}}}]",
+            "set_max_transition 0.2 [current_design]",
+            "set_max_fanout 4 [current_design]",
+            "set_max_capacitance 0.05 [current_design]",
+            "set_propagated_clock [all_clocks]",
+            "set_false_path -from [get_ports rst]",
+        ]
+        lines += [line for line in extras if rng.random() < 0.3]
         for _ in range(rng.randint(0, 2) if flops else 0):
             a, b, port = rng.choice(flops), rng.choice(flops), rng.choice(inputs)
             options = [
                 f"set_false_path -from [get_pins {a}/CK] -to [get_pins {b}/D]",
                 f"set_multicycle_path 2 -setup -to [get_pins {b}/D]",
-                f"set_max_delay 0.2 -from [get_ports {port}] -to [get_pins {b}/D]",
+                f"set_max_delay 0.2 -from [get_ports {{{port}}}] -to [get_pins {b}/D]",
             ]
             lines.append(rng.choice(options))
         for path, family in rng.sample(gates, min(len(gates), rng.randint(0, 2))):
@@ -269,6 +308,10 @@ class Generator:
             ]
             lines.append(rng.choice(options))
         return "\n".join(lines) + "\n"
+
+
+def bus(width):
+    return f"[{width - 1}:0] " if width > 1 else ""
 
 
 def bus_bits(port, width):
@@ -312,10 +355,10 @@ class Design:
             found += [(module, n) for n in names if n not in ports]
         return found
 
-    def pins(self, dir, family=None):
+    def pins(self, dir, families=()):
         found = []
         for module, name, cell in self.cells("leaf"):
-            if family and not cell["type"].startswith(family + "_"):
+            if families and cell_family(cell["type"]) not in families:
                 continue
             for port, port_dir in sorted(cell["port_directions"].items()):
                 if port_dir == dir and port in cell["connections"]:
@@ -337,12 +380,16 @@ class Design:
 
     # a load on a flop output or a module input closes no loop
     def sources(self, module):
-        pins = self.pins("output", "DFF")
+        pins = self.pins("output", FLOPS)
         found = [bit for m, _, _, bit in pins if m == module]
         for name, port in sorted(self.modules[module]["ports"].items()):
-            if port["direction"] == "input" and name != "clk":
+            if port["direction"] == "input" and name not in FIXED:
                 found += port["bits"]
         return [bit for bit in found if isinstance(bit, int)]
+
+
+def cell_family(type):
+    return type.split("_X")[0]
 
 
 def pick(items, index):
@@ -387,7 +434,7 @@ def op_rename(design, target, choice, new):
 
 def op_resize(design, target, choice, new):
     module, cell, data = pick(design.cells("leaf"), target)
-    family = data["type"].split("_X")[0] + "_X"
+    family = cell_family(data["type"]) + "_X"
     sizes = sorted(n for n in design.lib if n.startswith(family) and n != data["type"])
     return [["chtype", "-set", pick(sizes, choice), cell_sel(module, cell)]]
 

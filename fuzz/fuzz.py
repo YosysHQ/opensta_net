@@ -44,6 +44,7 @@ GATES = {
 
 # flop -> its reset or set pin connection
 FLOPS = {"DFF": "", "DFFR": ", .RN(rst)", "DFFS": ", .SN(rst)"}
+TIES = ["-hicell", "LOGIC1_X1", "Z", "-locell", "LOGIC0_X1", "Z"]
 
 PROTOCOL = """set fz_failed [catch {%s} fz_message]
 puts "@@ $fz_failed [string map {\\n { }} $fz_message]"
@@ -449,6 +450,11 @@ def op_buffer(design, target, choice, new):
     if not before_input and (sum(bit in n["bits"] for n in nets) > 1 or "[" in net):
         raise NoTarget
     to, source = (new, net) if before_input else (net, new)
+    return insert(module, cell, port, new, to, source, "BUF_X1", "A", "Z")
+
+
+# the cell pin gets the new wire, then insbuf puts the cell between to and source
+def insert(module, cell, port, new, to, source, *buffer):
     return [
         ["add", "-wire", new, "1", module],
         *in_module(
@@ -456,8 +462,30 @@ def op_buffer(design, target, choice, new):
             ["connect", "-nomap", "-port", cell, port, new],
             ["connect", "-nomap", "-set", to, source],
         ),
-        ["insbuf", "-buf", "BUF_X1", "A", "Z", f"{module}/w:{pattern(to)}"],
+        ["insbuf", "-buf", *buffer, f"{module}/w:{pattern(to)}"],
     ]
+
+
+# a copy of the gate that drives a load takes over that load, like a resizer clone
+def op_clone(design, target, choice, new):
+    module, cell, port, bit = pick(design.pins("input"), target)
+    gates = design.pins("output", GATES)
+    gate = pick([c for m, c, _, b in gates if m == module and b == bit], choice)
+    data = design.modules[module]["cells"][gate]
+    kind = data["type"]
+    inputs, output = GATES[cell_family(kind)]
+    pins = inputs.split()
+    sigs = [design.sig(module, data["connections"][pin][0]) for pin in pins]
+    # insbuf cannot buffer a constant
+    if sigs[0].startswith("1'"):
+        raise NoTarget
+    commands = insert(module, cell, port, new, new, sigs[0], kind, pins[0], output)
+    # name the copy, the load takes the wire on an input and keeps its name
+    driver = f"%ci1:+[{output}]"
+    commands.append(["rename", "-wire", "-suffix", "_c", f"{module}/w:{new}", driver])
+    rest = zip(pins[1:], sigs[1:])
+    connects = [["connect", "-port", f"{new}_c", pin, sig] for pin, sig in rest]
+    return commands + in_module(module, *connects)
 
 
 def op_unbuffer(design, target, choice, new):
@@ -503,6 +531,7 @@ OPS = {
     "copy_module": (2, True, op_copy_module),
     "rename": (5, True, op_rename),
     "save_load": (1, True, [["design", "-save", "fz"], ["design", "-load", "fz"]]),
+    "splitnets": (2, True, [["splitnets"]]),
     "resize": (3, False, op_resize),
     "buffer": (3, False, op_buffer),
     "unbuffer": (2, False, op_unbuffer),
@@ -512,6 +541,9 @@ OPS = {
     "submod": (2, False, op_submod),
     "opt_clean": (2, False, [["opt_clean"]]),
     "opt_merge": (1, False, [["opt_merge", "-share_all"]]),
+    "clone": (2, False, op_clone),
+    "hilomap": (1, False, [["hilomap", "-singleton", *TIES]]),
+    "insbuf": (1, False, [["insbuf", "-buf", "BUF_X1", "A", "Z"]]),
 }
 
 

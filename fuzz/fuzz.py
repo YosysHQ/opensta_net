@@ -24,6 +24,7 @@ LIB = os.environ.get(
 )
 TIMEOUT = 900
 TOLERANCE = 1e-3
+PATHS = 8
 
 # every module has these ports, instances pass them through
 FIXED = ("clk", "clk2", "rst")
@@ -86,11 +87,23 @@ proc conn {path} {
 proc slacks {path} {
 	set file [open $path w]
 	foreach delay {max min} {
-		foreach end [find_timing_paths -path_delay $delay -group_path_count 1000000 -endpoint_path_count 1] {
-			set clock [get_property $end endpoint_clock]
-			if {$clock ni {{} NULL}} { set clock [get_name $clock] }
-			puts $file "$delay\t[get_full_name [get_property $end endpoint]]\t$clock\t[get_property $end slack]"
+		foreach end [find_timing_paths -path_delay $delay -group_path_count 1000000 -endpoint_path_count %d -unique_paths_to_endpoint] {
+			set words [list $delay [get_full_name [get_property $end endpoint]] [get_full_name [get_property $end startpoint]]]
+			foreach property {startpoint_clock endpoint_clock} {
+				set clock [get_property $end $property]
+				if {$clock ni {{} NULL}} { set clock [get_name $clock] }
+				lappend words $clock
+			}
+			puts $file "[join $words \t]\t[get_property $end slack]"
 		}
+	}
+	foreach inst [sta::network_leaf_instances] {
+		set pins [$inst pin_iterator]
+		while {[$pins has_next]} {
+			set pin [$pins next]
+			if {![catch {get_property $pin slew_max} slew]} { puts $file "slew\t[get_full_name $pin]\t$slew" }
+		}
+		$pins finish
 	}
 	close $file
 }
@@ -663,24 +676,54 @@ def conn_diff(got, want):
             return f"{pin} live {got.get(pin)} RTLIL {want.get(pin)}"
 
 
+# rows of (key, slack), a key is delay, endpoint, startpoint and the two clocks,
+# or slew and a pin
 def read_slacks(path):
-    slacks = {}
+    rows = []
     for ln in Path(path).read_text().splitlines():
-        delay, pin, clock, slack = ln.split("\t")
+        *key, slack = ln.split("\t")
         if re.fullmatch(r"-?[0-9.e+-]+", slack):
-            slacks[(delay, pin, clock)] = float(slack)
-    return slacks
+            rows.append((tuple(key), float(slack)))
+    return rows
+
+
+def worst(rows):
+    found = {}
+    for key, slack in rows:
+        found[key] = min(slack, found.get(key, slack))
+    return found
+
+
+# a path past the PATHS listed ones of its endpoint can be missing on one side,
+# stock lists PATHS per clock group
+def past_listed(rows, key, slack):
+    group = key[:2] + key[4:]
+    listed = [s for k, s in rows if k[:2] + k[4:] == group]
+    return len(listed) >= PATHS and slack >= max(listed) - TOLERANCE
 
 
 def slack_diff(got, want):
-    for key in sorted(set(got) | set(want)):
-        if key not in got or key not in want or abs(got[key] - want[key]) > TOLERANCE:
-            return f"{key} live {got.get(key)} fresh {want.get(key)}"
+    live, fresh = worst(got), worst(want)
+    for key in sorted(set(live) | set(fresh)):
+        a, b = live.get(key), fresh.get(key)
+        if a is not None and b is not None and abs(a - b) <= TOLERANCE:
+            continue
+        if b is None and past_listed(want, key, a):
+            continue
+        if a is None and past_listed(got, key, b):
+            continue
+        return f"{key} live {a} fresh {b}"
+
+
+# worst slack per endpoint, a drop can take a slew command too
+def ends(rows):
+    paths = [(key[:2], slack) for key, slack in rows if key[0] != "slew"]
+    return list(worst(paths).items())
 
 
 def same_slacks(got, want):
-    got = sorted((key[0], slack) for key, slack in got.items())
-    want = sorted((key[0], slack) for key, slack in want.items())
+    got = sorted((key[0], slack) for key, slack in got)
+    want = sorted((key[0], slack) for key, slack in want)
     return len(got) == len(want) and all(
         a[0] == b[0] and abs(a[1] - b[1]) <= TOLERANCE for a, b in zip(got, want)
     )
@@ -703,7 +746,7 @@ class Case:
         self.last_heads = Counter()
 
     def start(self):
-        (self.dir / "fz.tcl").write_text(STA_TCL)
+        (self.dir / "fz.tcl").write_text(STA_TCL % PATHS)
         self.yosys.run("read_liberty", "-lib", LIB)
         self.yosys.run("read_verilog", self.dir / "seed.v")
         self.yosys.run("hierarchy", "-top", "top")
@@ -773,12 +816,15 @@ class Case:
                 raise Finding(
                     f"silent_loss {left} {head} gone, {reported[head]} reported"
                 )
-        # a drop with no path left changes no timing
         losses = re.findall(r"`.*` lost or changed.*", log)
         if self.window and all(OPS[name][1] for name in self.window):
             if losses:
                 raise Finding(f"follow_loss {losses[0]}")
-            if self.last_slacks is not None and not same_slacks(live, self.last_slacks):
+            got, want = live, self.last_slacks
+            # after a drop only the worst slacks stay, stock can list other paths
+            if "dropped: " in log:
+                got, want = ends(got), ends(want)
+            if not same_slacks(got, want):
                 raise Finding(
                     f"follow_timing slacks changed by {' '.join(self.window)}"
                 )

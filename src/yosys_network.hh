@@ -109,7 +109,7 @@ public:
 	void unlink();
 	// when unlinked view() refuses, topInstance() is null, the tables are empty
 	bool linked() const { return view_ != nullptr; }
-	void dropHierNames() { hier_names_.clear(); } // a pass can change an hdlname, the view fingerprint has none
+	void dropHierNames() { hier_names_.clear(); alias_nets_.clear(); } // a pass can change an hdlname, the view fingerprint has none
 	NetView &view() const;
 	bool describe(Netlist::CellType &type) override;
 
@@ -237,6 +237,8 @@ private:
 	const ScopeNames &scopeNames(const sta::Instance *instance) const;
 	mutable std::map<uint32_t, ScopeNames> hier_names_; // hdlname paths by instance id, see hierNames
 	const ScopeNames &hierNames(const sta::Instance *instance, std::string_view name) const;
+	mutable std::map<uint32_t, detail::NameMap> alias_nets_; // by instance id, see aliasNets
+	const detail::NameMap &aliasNets(const sta::Instance *instance) const;
 };
 
 } // namespace ysta

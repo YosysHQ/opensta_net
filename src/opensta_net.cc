@@ -78,6 +78,8 @@ void loadDesign(Design *design, Tcl_Obj *libs, const std::string &verilog, const
 	Pass::call(design, std::vector<std::string>{"read_verilog", verilog});
 	Pass::call(design, std::vector<std::string>{"hierarchy", "-top", top});
 	Pass::call(design, "uniquify");
+	// stock sees no src here
+	Pass::call(design, "setattr -unset src");
 	the_sta->epochs.link(design);
 }
 

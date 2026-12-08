@@ -4,6 +4,8 @@
 #include "sta/Liberty.hh"
 #include "sta/PortDirection.hh"
 
+#include "kernel/sigtools.h"
+
 namespace ysta {
 
 static_assert(sizeof(uintptr_t) == sizeof(uint64_t), "a handle holds a kind, a generation and a record id");
@@ -194,6 +196,7 @@ void YosysNetwork::unlink()
 	pin_vertex_ids_.clear();
 	scope_names_.clear();
 	hier_names_.clear();
+	alias_nets_.clear();
 	clearConstantNets();
 	view_.reset();
 	clearNetDrvrPinMap();
@@ -302,7 +305,8 @@ sta::ConcretePort *YosysNetwork::bitPort(sta::ConcreteCell *ccell, const Netlist
 
 sta::ConcreteCell *YosysNetwork::makeShapedCell(const Netlist::Instance &inst)
 {
-	std::string cell_name = inst.type->hdl_name;
+	// like a netlist reader
+	std::string cell_name = inst.isTop() ? detail::staName(inst.type->name) : inst.type->hdl_name;
 	for (int n = 0; findCell(design_lib_, cell_name) != nullptr; n++) {
 		cell_name = inst.type->name;
 		if (n > 0)
@@ -354,6 +358,45 @@ const YosysNetwork::ScopeNames &YosysNetwork::hierNames(const sta::Instance *ins
 	return names;
 }
 
+// built lazily on the first miss
+// misses aliases behind barriers
+const detail::NameMap &YosysNetwork::aliasNets(const sta::Instance *instance) const
+{
+	static const detail::NameMap none;
+	const Netlist::Instance *scope = record(instance);
+	if (scope->isLeaf())
+		return none;
+	auto [it, fresh] = alias_nets_.try_emplace(scope->id);
+	detail::NameMap &names = it->second;
+	if (!fresh)
+		return names;
+	Yosys::SigMap sigmap(scope->module);
+	Yosys::dict<Yosys::RTLIL::SigBit, Handle> net_of_bit;
+	for (const Netlist::Net *net : scope->nets) {
+		// a zero net keys as S0 already
+		bool is_one = net->constant == Netlist::Net::Const::One;
+		net_of_bit[is_one ? Yosys::RTLIL::State::S1 : sigmap(net->name_bit)] = handle(net);
+	}
+	for (Yosys::RTLIL::Wire *wire : scope->module->wires()) {
+		if (!wire->name.isPublic())
+			continue;
+		bool scalar = wire->width == 1 && !wire->has_attribute(Yosys::RTLIL::ID::single_bit_vector);
+		std::string path = detail::hierName(wire);
+		for (int bit = 0; bit < wire->width; bit++) {
+			Handle net = net_of_bit.at(sigmap(Yosys::RTLIL::SigBit(wire, bit)), {});
+			if (net.bits == 0)
+				continue;
+			Netlist::Net alias = {.name = {wire->name.unescape(), wire->to_hdl_index(bit), scalar}};
+			std::string name = detail::staNetName(&alias);
+			detail::addName(names, name, net);
+			// also by hdlname path, see hierNames
+			if (!path.empty() && detail::staNetName(&alias, path) != name)
+				detail::addName(names, detail::staNetName(&alias, path), net);
+		}
+	}
+	return names;
+}
+
 sta::Instance *YosysNetwork::topInstance() const
 {
 	if (!linked())
@@ -371,7 +414,23 @@ std::string YosysNetwork::name(const sta::Instance *instance) const
 
 sta::ObjectId YosysNetwork::id(const sta::Instance *instance) const { return record(instance)->id; }
 
-std::string YosysNetwork::getAttribute(const sta::Instance *, std::string_view) const { return ""; }
+// for src in report_checks
+std::string YosysNetwork::getAttribute(const sta::Instance *instance, std::string_view key) const
+{
+	const Yosys::RTLIL::Cell *cell = record(instance)->cell;
+	if (cell == nullptr)
+		return "";
+	std::string id = Yosys::RTLIL::escape_id(std::string(key));
+	auto it = cell->attributes.find(cell->module->design->twines().find(id));
+	if (it == cell->attributes.end())
+		return "";
+	const Yosys::RTLIL::Const &value = it->second;
+	if (value.flags & Yosys::RTLIL::CONST_FLAG_STRING)
+		return value.decode_string();
+	// keep = 1 reads 1
+	bool is_int = value.size() <= 32 && value.is_fully_def();
+	return is_int ? std::to_string(value.as_int()) : value.as_string();
+}
 
 const sta::AttributeMap &YosysNetwork::attributeMap(const sta::Instance *) const { return no_attributes_; }
 
@@ -487,6 +546,8 @@ sta::Net *YosysNetwork::findNet(const sta::Instance *instance, std::string_view 
 	Handle net = detail::valueOrEmpty(scopeNames(instance).nets, net_name);
 	if (net.bits == 0)
 		net = detail::valueOrEmpty(hierNames(instance, net_name).nets, net_name);
+	if (net.bits == 0)
+		net = detail::valueOrEmpty(aliasNets(instance), net_name);
 	return net;
 }
 

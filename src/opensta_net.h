@@ -19,8 +19,24 @@ struct NonConsoleTee {
 	void operator()(Yosys::LogSink &sink) const;
 };
 
+// passes errors only, see countWarning
+struct ErrorSink : public Yosys::LogSinkRef {
+	using Yosys::LogSinkRef::LogSinkRef;
+	bool should_log(const Yosys::LogMessage &msg) const override;
+};
+
+// collects the sinks, see countWarning
+struct SinkList {
+	std::vector<Yosys::LogSink *> &sinks;
+	void operator()(Yosys::LogSink &sink) const;
+};
+
+void countWarning(const std::string &line);
+
 struct YosysStaReport : public sta::ReportTcl {
 	size_t printConsole(const char *buffer, size_t length) override;
+	void warnMsg(int id, const std::string &formatted_msg) override;
+	void fileWarnMsg(int id, std::string_view filename, int line, const std::string &formatted_msg) override;
 };
 
 // the adapter loop, end -> capture -> change -> query -> sync -> rebuild -> resolveAndApply
@@ -40,6 +56,7 @@ struct YosysSta : public sta::Sta {
 	std::vector<SdcObjectRef> refs; // refs[N] of token N, commands in ::ysta::captured
 	CommandLoss loss;               // of the command the sync applies now
 	int dropped = 0;                // commands of the sync with no path left, see tclLoss
+	bool replaying = false;         // replay warnings are sync losses, not yosys warnings
 	Yosys::NetTracker tracker;
 
 	Epochs epochs;
@@ -63,11 +80,12 @@ void bootSta();
 size_t parseOptions(const std::vector<std::string> &args, PassOptions &opt);
 void linkOrSync(Design *design, const PassOptions &opt);
 void readLiberty(const std::string &file);
-void sourceFile(const std::string &file, const std::string &command, const std::string &tail);
+void sourceFile(const std::string &file, const std::string &command);
 void evalTcl(const std::string &cmd);
 
 bool canBuild(Design *design);
 void warnDroppedParasitics();
+void warnDroppedReads();
 void dropView();
 bool linkView(Design *design, std::string &error);
 

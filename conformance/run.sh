@@ -24,7 +24,8 @@ for tcl in "$STA_ROOT"/{network,sdc,search}/test/*.tcl; do
 	code=$?
 	if [[ $refused == *[[:space:]]$name[[:space:]]* ]]; then
 		[ $code -ne 0 ] && grep -q "Error: 2929" "$OUT/$name.out" && echo "REFUSED $name" && continue
-	elif [ $code -eq 0 ] && grep -v '^Warning [0-9]*:.*Creating black box' "${tcl%.tcl}.ok" | diff - "$OUT/$name.out" > "$OUT/$name.diff"; then
+	# stock sta reports line 1 for its script
+	elif [ $code -eq 0 ] && grep -v '^Warning [0-9]*:.*Creating black box' "${tcl%.tcl}.ok" | diff - <(sed "s/$name\.tcl line [0-9]*,/$name.tcl line 1,/" "$OUT/$name.out") > "$OUT/$name.diff"; then
 		echo "PASS $name"
 		continue
 	fi

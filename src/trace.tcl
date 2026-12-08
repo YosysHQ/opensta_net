@@ -11,10 +11,12 @@ namespace eval ::ysta {
 	variable hier_disables {}
 	# from 1 on old clock handles and stale nets exist
 	variable rebuilds 0
-	# clock and edge handles that a getter gave since the last rebuild, see note_handles
-	variable live_handles
+	# 1 while user parasitics are loaded
+	variable parasitics_read 0
 	# linked to C++, while set old nets get a stale name
 	variable writing_sdc
+	# reads whose data a rebuild drops
+	variable reads {}
 
 	# a kept command keeps the later ones of its family, so the order stays
 	variable families {
@@ -146,11 +148,14 @@ proc ::ysta::activity_as_density {cmd} {
 }
 # undone by remove_delay_slew_annotations
 proc ::ysta::drop_assigned {args} {
+	set ::ysta::reads [lsearch -all -inline -not -exact $::ysta::reads read_sdf_file]
 	foreach name {kept captured} {
 		set ::ysta::$name [lsearch -all -inline -not -regexp -index 1 [set ::ysta::$name] {^(::)?(sta::)?set_assigned_}]
 	}
 }
 trace add execution ::sta::remove_delay_slew_annotations leave ::ysta::drop_assigned
+proc ::ysta::note_parasitics {cmd code result op} { if {$code == 0} { set ::ysta::parasitics_read 1 } }
+foreach cmd {read_spef_cmd set_pi_model_cmd set_elmore_cmd} { trace add execution ::sta::$cmd leave ::ysta::note_parasitics }
 
 # OpenSTA keeps a hierarchical pin disable as wire edges of its leaf pins, so we undo it while its pins live
 proc ::ysta::record_hier_disable {cmd code result op} {
@@ -162,6 +167,16 @@ proc ::ysta::record_hier_disable {cmd code result op} {
 	set ::ysta::hier_disables $disables
 }
 foreach cmd {disable_pin unset_disable_pin} { trace add execution ::sta::$cmd leave ::ysta::record_hier_disable }
+proc ::ysta::record_read {cmd code result op} {
+	if {$code == 0} { lappend ::ysta::reads [namespace tail [lindex $cmd 0]] }
+}
+foreach cmd {read_sdf_file read_vcd_file read_saif_file} { trace add execution ::sta::$cmd leave ::ysta::record_read }
+# also clears them
+proc ::ysta::take_reads {} {
+	set reads [string map {_file {}} [join [lsort -unique $::ysta::reads] {, }]]
+	set ::ysta::reads {}
+	return $reads
+}
 proc ::ysta::undo_hier_disables {} {
 	set scene [::sta::cmd_scene]
 	set cmd_mode [::sta::cmd_mode_name]
@@ -196,8 +211,8 @@ proc ::ysta::warn_partial_edge_disables {cmd code result op} {
 }
 foreach cmd {set_disable_timing unset_disable_timing} { trace add execution ::sta::$cmd leave ::ysta::warn_partial_edge_disables }
 proc ::ysta::clear {} {
-	array unset ::ysta::live_handles
-	foreach name {kept captured} { set ::ysta::$name {} }
+	forget_handles
+	foreach name {kept captured reads} { set ::ysta::$name {} }
 }
 
 proc ::ysta::split_commands {text} {
@@ -532,11 +547,23 @@ proc ::ysta::note_overrides {by_points log_text} {
 	return $by_points
 }
 # A raw name with no object counts as lost
+# unwritten commands are lost whole, others drop the name
 proc ::ysta::not_found {cmd op} {
 	lassign $cmd - id message
 	if {$id ni {101 138} || ![regexp {'(.*)'} $message -> name]} return
 	missing $name
-	resolve {}
+	set entered [lindex $::ysta::entered end]
+	if {$id == 138 || [namespace tail [lindex $entered 0]] in $::ysta::unwritten_cmds} { resolve {} }
+	# drop it from the kept command too, so it warns once
+	for {set at [llength $entered]} {[incr at -1] > 0} {} {
+		set word [lindex $entered $at]
+		if {[catch {lsearch -exact $word $name} found] || $found < 0} continue
+		set word [lreplace $word $found $found]
+		# nothing left
+		if {$word eq {}} { resolve {} }
+		lset ::ysta::entered end $at $word
+		return
+	}
 }
 proc ::ysta::apply {} {
 	set scene [::sta::cmd_scene]
@@ -558,7 +585,7 @@ proc ::ysta::apply {} {
 	::sta::set_cmd_scene $scene
 	use_mode $cmd_mode
 	# a new clock can get the handle word of an old one, so the handles that the scripts got do not stay
-	array unset ::ysta::live_handles
+	forget_handles {Clock Edge}
 	return $lost
 }
 
@@ -624,29 +651,37 @@ proc ::sta::write_sdc_cmd {filename mode leaf compatible digits gzip no_timestam
 	if {![::ysta::mode_exists $mode] || ![file isfile $path]} return
 	::ysta::fix_written_sdc $path $gzip $mode $leaf
 }
+# sdc_file_line needs include_file called in a proc
+proc ::sta::ysta_include {file} { include_file $file 0 0 }
 
-# a rebuild frees the clocks and the timing edges, a new object can get the memory of an old one
-proc ::ysta::note_handles {cmd code result op} {
-	foreach handle [regexp -all -inline {\m_[0-9a-f]+_p_(?:Clock|Edge)\M} $result] {
-		set ::ysta::live_handles($handle) 1
+# a rebuild deletes the commands SWIG never deletes
+proc ::ysta::forget_handles {{types {Instance Pin Net Term ExceptionFrom ExceptionThru ExceptionTo Clock Edge Port}}} {
+	foreach type $types {
+		foreach cmd [info commands ::_*_p_$type] { rename $cmd {} }
 	}
 }
-foreach cmd {get_clocks find_clock get_property get_timing_edges} {
-	trace add execution ::sta::$cmd leave ::ysta::note_handles
-}
 # we refuse a handle that no getter gave since the rebuild
+# old ports stay alive but name nothing
 proc ::ysta::check_handles {cmd op} {
-	foreach {handle type} [regexp -all -inline {\m_[0-9a-f]+_p_(Clock|Edge)\M} $cmd] {
-		if {[info exists ::ysta::live_handles($handle)]} continue
-		set object [dict get {Clock clock Edge {timing edge}} $type]
+	foreach {handle type} [regexp -all -inline {\m_[0-9a-f]+_p_(Clock|Edge|Port)\M} $cmd] {
+		if {[info commands ::$handle] ne {}} continue
+		set object [dict get {Clock clock Edge {timing edge} Port port} $type]
 		error "Error: 2931 a $object handle of an earlier network names no object, get the $object again."
 	}
 }
+# getters crash on freed objects, sta procs pass fresh handles
+proc ::ysta::check_script_handles {cmd op} {
+	if {[regexp {^::y?sta\M} [uplevel 1 namespace current]]} return
+	check_handles $cmd $op
+}
 # traces and no wrapper procs, namespace import binds the command, so a rename leaves the import unwrapped
 foreach cmd [array names ::sta::cmd_args] {
-	if {![regexp {^(create_|set_|unset_|delete_|group_path)} $cmd]} continue
-	if {$cmd in {delete_from_list delete_instance delete_net set_cmd_units set_mode set_scene}} continue
 	if {[info commands ::sta::$cmd] eq {}} continue
+	if {![regexp {^(create_|set_|unset_|delete_|group_path)} $cmd]} {
+		trace add execution ::sta::$cmd enter ::ysta::check_script_handles
+		continue
+	}
+	if {$cmd in {delete_from_list delete_instance delete_net set_cmd_units set_mode set_scene}} continue
 	trace add execution ::sta::$cmd enter ::ysta::enter
 	# the last trace runs first, a refused handle then leaves nothing in entered
 	trace add execution ::sta::$cmd enter ::ysta::check_handles

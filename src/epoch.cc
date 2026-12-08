@@ -35,10 +35,8 @@ void Epochs::capture()
 bool canBuild(Design *design)
 {
 	std::string reason;
-	if (NetView::buildable(design, reason)) {
-		the_sta->last_unbuildable_reason.clear();
+	if (NetView::buildable(design, reason))
 		return true;
-	}
 	if (reason == the_sta->last_unbuildable_reason)
 		return false;
 	the_sta->last_unbuildable_reason = reason;
@@ -71,21 +69,29 @@ void Epochs::stop()
 void Epochs::rebuild(Design *design)
 {
 	warnDroppedParasitics();
+	warnDroppedReads();
 	dropView();
 	if (!canBuild(design))
 		return;
 	std::string error;
 	if (!linkView(design, error)) {
-		log_warning("opensta_net: cannot rebuild the STA network (%s), it stays unlinked until a sync "
-		            "succeeds.\n", error.c_str());
+		if (error != the_sta->last_unbuildable_reason)
+			log_warning("opensta_net: cannot rebuild the STA network (%s), it stays unlinked until a sync "
+			            "succeeds.\n", error.c_str());
+		the_sta->last_unbuildable_reason = error;
 		return;
 	}
+	the_sta->last_unbuildable_reason.clear();
 	int lost = resolveAndApply();
 	log("opensta_net: synced after design change, %d constraint(s) lost, %d dropped with no path left.\n", lost, the_sta->dropped);
 }
 
 void warnDroppedParasitics()
 {
+	// wire-load estimates come back by themselves
+	const char *read = Tcl_GetVar(the_sta->tclInterp(), "::ysta::parasitics_read", TCL_GLOBAL_ONLY);
+	if (read == nullptr || read[0] != '1')
+		return;
 	for (const sta::Scene *scene : the_sta->scenes()) {
 		for (const sta::MinMax *min_max : sta::MinMax::range()) {
 			sta::Parasitics *parasitics = scene->parasitics(min_max);
@@ -97,6 +103,14 @@ void warnDroppedParasitics()
 	}
 }
 
+void warnDroppedReads()
+{
+	tclEval("::ysta::take_reads");
+	const char *reads = Tcl_GetStringResult(the_sta->tclInterp());
+	if (*reads)
+		log_warning("opensta_net: the rebuild drops the data of %s, read them again.\n", reads);
+}
+
 void dropView()
 {
 	if (staNetwork().linked()) {
@@ -106,9 +120,10 @@ void dropView()
 		the_sta->search()->arrivalsInvalid();
 		the_sta->networkChanged();
 		// Sta::clear frees the clocks and edges
-		tclEval("array unset ::ysta::live_handles");
+		tclEval("::ysta::forget_handles");
 		// from now on old nets exist, see write_sdc_cmd
 		tclEval("incr ::ysta::rebuilds");
+		tclEval("set ::ysta::parasitics_read 0");
 		staNetwork().unlink();
 	}
 }

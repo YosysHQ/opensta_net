@@ -675,7 +675,9 @@ int resolveAndApply()
 	the_sta->dropped = 0;
 	the_sta->tracker.resolve(staNetwork().view(), trackedRefs());
 	int lost = 0;
+	the_sta->replaying = true;
 	bool applied = tclEval("::ysta::apply");
+	the_sta->replaying = false;
 	bool has_count = applied && Tcl_GetIntFromObj(interp, Tcl_GetObjResult(interp), &lost) == TCL_OK;
 	if (!has_count)
 		log_cmd_error("opensta_net: sync: %s\n", Tcl_GetStringResult(interp));

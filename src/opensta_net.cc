@@ -1,5 +1,7 @@
 #include "opensta_net.h"
 
+#include <mutex>
+
 #include "sta/Error.hh"
 #include "sta/StaMain.hh"
 
@@ -27,6 +29,37 @@ size_t YosysStaReport::printConsole(const char *buffer, size_t length)
 	msg.cached_msg = std::string(text);
 	logger().for_each_sink(NonConsoleTee{msg});
 	return sta::ReportTcl::printConsole(buffer, length);
+}
+
+bool ErrorSink::should_log(const LogMessage &msg) const { return msg.severity == LogSeverity::Error && LogSinkRef::should_log(msg); }
+
+void SinkList::operator()(LogSink &sink) const { sinks.push_back(&sink); }
+
+// yosys only counts the warning OpenSTA printed
+void countWarning(const std::string &line)
+{
+	std::vector<LogSink *> sinks;
+	logger().for_each_sink(SinkList{sinks});
+	auto log_scope = logger().sink_scope();
+	logger().clear();
+	for (LogSink *sink : sinks)
+		logger().add_sink<ErrorSink>(sink);
+	log_warning_noprefix("%s\n", line);
+}
+
+void YosysStaReport::warnMsg(int id, const std::string &formatted_msg)
+{
+	sta::ReportTcl::warnMsg(id, formatted_msg);
+	// delay calc warns from threads
+	static std::mutex logger_lock;
+	std::lock_guard<std::mutex> lock(logger_lock);
+	if (!the_sta->replaying)
+		countWarning(sta::format("Warning {}: {}", id, formatted_msg));
+}
+
+void YosysStaReport::fileWarnMsg(int id, std::string_view filename, int line, const std::string &formatted_msg)
+{
+	warnMsg(id, sta::format("{} line {}, {}", filename, line, formatted_msg));
 }
 
 void YosysSta::makeReport() { report_ = new YosysStaReport; }
@@ -138,16 +171,22 @@ size_t parseOptions(const std::vector<std::string> &args, PassOptions &opt)
 	size_t argidx;
 	for (argidx = 1; argidx < args.size(); argidx++) {
 		const std::string &arg = args[argidx];
-		if (values.count(arg) && argidx + 1 < args.size())
+		if (values.count(arg) && argidx + 1 < args.size()) {
+			// empty values are no-ops
+			if (!values.at(arg)->empty())
+				log_cmd_error("opensta_net: option %s given more than once.\n", arg.c_str());
 			*values.at(arg) = args[++argidx];
-		else if (flags.count(arg))
+		} else if (flags.count(arg))
 			*flags.at(arg) = true;
 		else
 			break;
 	}
 	// a .ys line keeps the quotes of -eval "a b", drop one pair
 	std::string &eval = opt.eval_cmd;
-	if (eval.size() >= 2 && eval.front() == '"' && eval.back() == '"')
+	// only a single .ys token is unquoted
+	std::string unparsed = eval;
+	bool is_quoted = eval.size() >= 2 && eval.front() == '"' && eval.back() == '"';
+	if (is_quoted && next_token(unparsed, " \t\r\n", true) == eval)
 		eval = eval.substr(1, eval.size() - 2);
 	return argidx;
 }
@@ -177,11 +216,11 @@ void readLiberty(const std::string &file)
 		log_cmd_error("OpenSTA: failed to read liberty file %s.\n", file.c_str());
 }
 
-void sourceFile(const std::string &file, const std::string &command, const std::string &tail)
+void sourceFile(const std::string &file, const std::string &command)
 {
 	if (file.empty())
 		return;
-	std::string script = command + " {" + file + "}" + tail;
+	std::string script = command + " {" + file + "}";
 	if (!tclEval(script))
 		log_cmd_error("opensta_net: %s: %s\n", file.c_str(), Tcl_GetStringResult(the_sta->tclInterp()));
 }
@@ -206,7 +245,8 @@ void OpenstaNetPass::help()
 	log("    opensta_net [options]\n\n");
 	log("Boot an embedded OpenSTA instance on its own Tcl interpreter and keep its\n");
 	log("STA network in step with the design. OpenSTA network edits (replace_cell,\n");
-	log("connect_pin, ...) are refused, edit the design in yosys.\n\n");
+	log("connect_pin, ...) are refused, edit the design in yosys. Each option with a\n");
+	log("value comes at most once.\n\n");
 	log("    -liberty <file>\n");
 	log("        read a liberty file into OpenSTA.\n\n");
 	log("    -link\n");
@@ -236,8 +276,8 @@ void OpenstaNetPass::execute(std::vector<std::string> args, Design *design)
 		readLiberty(opt.liberty_file);
 	linkOrSync(design, opt);
 	try {
-		sourceFile(opt.sdc_file, "read_sdc", "");
-		sourceFile(opt.source_file, "namespace eval ::sta {include_file", " 0 0}");
+		sourceFile(opt.sdc_file, "read_sdc");
+		sourceFile(opt.source_file, "::sta::ysta_include");
 		if (!opt.eval_cmd.empty())
 			evalTcl(opt.eval_cmd);
 	} catch (...) {

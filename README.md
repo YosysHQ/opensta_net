@@ -49,7 +49,7 @@ yosys opensta_net -liberty $lib -link
 yosys opensta_net -sdc top.sdc
 yosys opensta_net -eval report_checks
 ```
-For all options, see `help opensta_net`. One call can take several options, they run in this order: liberty, link or sync, sdc, source, eval, unprotect.
+For all options, see `help opensta_net`. One call can take several options, a value option at most once. They run in this order: liberty, link or sync, sdc, source, eval, unprotect.
 
 ## running passes
 

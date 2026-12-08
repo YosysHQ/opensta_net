@@ -110,6 +110,7 @@ std::string arcPort(const SdcObjectRef &ref, const std::string &port);
 Handles cutPins(const SdcObjectRef &ref, PortSide side, const std::string &port);
 std::vector<sta::Edge *> edgesAt(const sta::Pin *pin, Direction direction);
 void appendEdges(Tcl_Obj *list, const sta::Pin *from, const sta::Pin *to);
+void appendPinEdges(Tcl_Obj *list, const sta::Pin *pin, Direction direction);
 void appendWireEdges(Tcl_Obj *list, const sta::Pin *pin);
 bool appendCheckEdges(ArcCut &arc);
 bool appendArcEdges(Tcl_Obj *list, const SdcObjectRef &ref, const std::string &from, const std::string &to);

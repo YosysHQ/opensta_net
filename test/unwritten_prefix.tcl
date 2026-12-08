@@ -9,3 +9,7 @@ yosys add -wire extra top
 check_eq [sync_losses [log_of opensta_net]] 0
 check_eq [get_property [lindex [find_timing_paths -from [get_ports in] -to [get_pins u_dff0/D]] 0] slack] $included
 check_eq [sta {llength $::ysta::kept}] 1
+# write_sdc omits a global min pulse width
+set_min_pulse_width -low 4.6
+yosys add -wire extra2 top
+check_eq [count_lines [sta_out {report_check_types -min_pulse_width -verbose}] {*4.60*required pulse width*}] 1

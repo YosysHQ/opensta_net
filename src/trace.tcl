@@ -3,9 +3,9 @@ namespace eval ::ysta::sdc {}
 namespace eval ::ysta {
 	# stack, a command can run commands
 	variable entered {}
-	# {{mode family} cmd} that write_sdc omits, a capture adds them
+	# {{mode family} cmd scales} that write_sdc omits, a capture adds them
 	variable kept {}
-	# {mode script} of the last capture, objects are tokens
+	# {mode script scales} of the last capture, objects are tokens
 	variable captured {}
 	# {mode pin} of hierarchical pin disables, write_sdc omits them
 	variable hier_disables {}
@@ -44,6 +44,24 @@ namespace eval ::ysta {
 }
 
 proc ::ysta::mode_exists {mode} { ::sta::is_object [::sta::find_mode $mode] }
+# set_cmd_mode warns 1556 on a shared mode
+proc ::ysta::use_mode {mode} {
+	if {[::sta::cmd_mode_name] eq $mode} return
+	# set_mode can move the scene away
+	foreach scene [::sta::find_mode_scenes_matching * [list [::sta::find_mode $mode]]] {
+		::sta::set_cmd_scene $scene
+		if {[::sta::cmd_mode_name] eq $mode} return
+	}
+	::sta::set_cmd_mode $mode
+}
+# a new mode deletes a lone default
+proc ::ysta::drop_deleted_default {args} {
+	if {[mode_exists default]} return
+	foreach {name index} {kept {0 0} captured 0 hier_disables 0} {
+		set ::ysta::$name [lsearch -all -inline -not -exact -index $index [set ::ysta::$name] default]
+	}
+}
+trace add execution ::sta::set_cmd_mode leave ::ysta::drop_deleted_default
 
 # a command can delete a clock, so a kept command has no clock handle, only a getter by name
 proc ::ysta::enter {cmd op} {
@@ -64,7 +82,14 @@ proc ::ysta::keep {name cmd named} {
 	if {$name in {set_input_delay set_output_delay}} { drop_replaced $family $cmd }
 	set family_is_kept [expr {[llength $family] == 2 && [lsearch -exact -index 0 $::ysta::kept $family] >= 0}]
 	if {!$family_is_kept && ![unwritten $name $cmd]} return
-	lappend ::ysta::kept [list $family [activity_as_density [lreplace $named 0 0 $name]]]
+	lappend ::ysta::kept [list $family [activity_as_density [lreplace $named 0 0 $name]] [unit_scales]]
+}
+# replay in the units of the first run
+proc ::ysta::unit_scales {} {
+	concat {*}[lmap unit {time capacitance resistance voltage current power distance} { list $unit [::sta::unit_scale $unit] }]
+}
+proc ::ysta::set_unit_scales {scales} {
+	foreach {unit scale} $scales { ::sta::set_cmd_unit_scale $unit $scale }
 }
 # Drop kept delays that a new port delay replaces
 # Else a replay that loses it brings them back
@@ -98,6 +123,8 @@ proc ::ysta::unwritten {name cmd} {
 		# no object gives an empty type
 		return [expr {[::sta::object_type [lindex $cmd 1]] in {Pin Instance Net Clock Port}}]
 	}
+	# write_sdc omits the global one
+	if {$name eq "set_min_pulse_width"} { return [expr {[llength [lsearch -all -not -glob $cmd -*]] == 2}] }
 	if {$name in $::ysta::unwritten_cmds} { return 1 }
 	if {![dict exists $::ysta::unwritten_options $name]} { return 0 }
 	# OpenSTA takes a prefix of an option, same match as its parse_key_args
@@ -117,7 +144,7 @@ proc ::ysta::activity_as_density {cmd} {
 	if {$at >= 0} { set cmd [lreplace $cmd $at $at+1] }
 	return $cmd
 }
-# remove_delay_slew_annotations undoes the set_assigned_* commands, also in the kept commands and the last capture
+# undone by remove_delay_slew_annotations
 proc ::ysta::drop_assigned {args} {
 	foreach name {kept captured} {
 		set ::ysta::$name [lsearch -all -inline -not -regexp -index 1 [set ::ysta::$name] {^(::)?(sta::)?set_assigned_}]
@@ -140,15 +167,13 @@ proc ::ysta::undo_hier_disables {} {
 	set cmd_mode [::sta::cmd_mode_name]
 	foreach item $::ysta::hier_disables {
 		lassign $item mode pin
-		# a deleted mode took its disables along
-		if {![mode_exists $mode]} continue
-		::sta::set_cmd_mode $mode
+		use_mode $mode
 		# the pin of an unlinked network is gone with its edges
 		catch {::sta::unset_disable_pin $pin}
 	}
 	set ::ysta::hier_disables {}
 	::sta::set_cmd_scene $scene
-	::sta::set_cmd_mode $cmd_mode
+	use_mode $cmd_mode
 }
 # -filter line for a whole sense disable
 proc ::ysta::edge_disable_line {from to sense} {
@@ -193,7 +218,7 @@ proc ::ysta::split_commands {text} {
 proc ::ysta::braced_name {script} {
 	# joined first, else a line continuation after the name gets into the braces
 	set script [string trim [string map {"\\\n" " "} $script]]
-	if {[regexp {^(set_clock_uncertainty (?:-setup |-hold )?\S+) ([^[].*)$} $script -> head clock]} {
+	if {[regexp {^(set_clock_uncertainty (?:-setup |-hold )?-?[0-9.]\S*) ([^[].*)$} $script -> head clock]} {
 		set script "$head \[get_clocks [list $clock]\]"
 	}
 	if {![regexp {^(\S+) -name } $script head cmd]} { return $script }
@@ -202,13 +227,16 @@ proc ::ysta::braced_name {script} {
 	# A name with an option of its command still gets cut
 	set next_by_cmd {create_clock add|period create_generated_clock add|source
 		set_clock_groups asynchronous|logically_exclusive|physically_exclusive group_path (rise_|fall_)?(from|through|to)}
+	# a raw name can hold a newline
+	if {![dict exists $next_by_cmd $cmd]} { return $script }
 	if {[regexp -indices -start $from "\\s+-([dict get $next_by_cmd $cmd])\\M" $script next]} { set to [lindex $next 0] }
 	return [string replace $script $from $to-1 [list [string range $script $from $to-1]]]
 }
 proc ::ysta::written_scripts {mode} {
 	close [file tempfile path]
 	try {
-		write_sdc -no_timestamp -mode $mode $path
+		# exact to 1 ulp
+		write_sdc -no_timestamp -digits 20 -mode $mode $path
 		set file [open $path]
 		fconfigure $file -encoding utf-8
 		set scripts [lmap script [split_commands [read $file]] { braced_name $script }]
@@ -251,16 +279,18 @@ proc ::ysta::through_tokens {} {
 # an error keeps the last capture
 proc ::ysta::capture {args} {
 	set written {}
+	set scales [unit_scales]
 	foreach mode $args {
-		foreach script [written_scripts $mode] { lappend written [list $mode $script] }
+		# per mode, exceptions stay after their clocks
+		set scripts [lmap script [written_scripts $mode] { list $mode $script $scales }]
+		lappend written {*}[tightest_last $scripts]
 	}
-	set written [tightest_last $written]
 	# a kept command runs after the written ones, so the apply keeps only it again
 	# named gives out token numbers too, so it stays after written_scripts
 	set kept {}
 	foreach item $::ysta::kept {
 		set mode [lindex $item 0 0]
-		if {$mode in $args} { lappend kept [list $mode [named [lindex $item 1]]] }
+		if {$mode in $args} { lappend kept [list $mode [named [lindex $item 1]] [lindex $item 2]] }
 	}
 	set ::ysta::captured [list {*}$written {*}$kept]
 }
@@ -475,17 +505,23 @@ proc ::ysta::run_scripts {space scripts} {
 	set lost 0
 	set by_points {}
 	foreach item $scripts {
-		lassign $item mode text
-		if {![mode_exists $mode]} continue
-		::sta::set_cmd_mode $mode
+		lassign $item mode text scales
+		use_mode $mode
+		set_unit_scales $scales
 		set ::ysta::ran_points {}
 		set failed [catch {namespace eval $space $text} error]
 		# one line for the log text, a user word of a kept script can have a backslash-newline
-		set log_text [string trim [regsub -all {\s+} [string map {"\\\n" " "} $text] { }]]
+		set log_text [short_numbers [string trim [regsub -all {\s+} [string map {"\\\n" " "} $text] { }]]]
 		incr lost [loss $failed $error $log_text]
 		set by_points [note_overrides $by_points $log_text]
 	}
 	return $lost
+}
+# 4 digits in log texts, like write_sdc
+proc ::ysta::short_numbers {text} {
+	set map {}
+	foreach number [lsort -unique [regexp -all -inline {\m\d+\.\d{20}\M} $text]] { lappend map $number [format %.4f $number] }
+	return [string map $map $text]
 }
 # A later command on the same points drops the earlier
 proc ::ysta::note_overrides {by_points log_text} {
@@ -505,6 +541,7 @@ proc ::ysta::not_found {cmd op} {
 proc ::ysta::apply {} {
 	set scene [::sta::cmd_scene]
 	set cmd_mode [::sta::cmd_mode_name]
+	set scales [unit_scales]
 	# sta_warn and sta_error add the script file and line to messages
 	set script [info script]
 	info script {}
@@ -514,11 +551,12 @@ proc ::ysta::apply {} {
 		set lost [run_scripts ::ysta::sdc $::ysta::captured]
 	} finally {
 		trace remove execution ::sta::sta_warn enter ::ysta::not_found
+		set_unit_scales $scales
 		info script $script
 	}
 	# the scene sets its own mode
 	::sta::set_cmd_scene $scene
-	::sta::set_cmd_mode $cmd_mode
+	use_mode $cmd_mode
 	# a new clock can get the handle word of an old one, so the handles that the scripts got do not stay
 	array unset ::ysta::live_handles
 	return $lost

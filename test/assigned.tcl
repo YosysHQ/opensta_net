@@ -17,6 +17,11 @@ set_assigned_transition 0.3 [get_pins u_inv2/A]
 check_eq [assigned] {0.500000 0.700000 0.300000}
 rebuild
 check_eq [assigned] {0.500000 0.700000 0.300000}
+# a later set_cmd_units keeps the values
+set_cmd_units -time ps
+rebuild
+check_eq [assigned] {500.000000 700.000000 300.000000}
+set_cmd_units -time ns
 sta::remove_delay_slew_annotations
 set removed [assigned]
 check_eq $removed {0.100000 0.050000 0.050000}

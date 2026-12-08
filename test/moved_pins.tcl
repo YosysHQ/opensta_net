@@ -26,3 +26,10 @@ check_eq [count_lines $sdc {set_disable_timing -from {CK} -to {Q} [get_cells {s_
 check_eq [count_lines $sdc {set_disable_timing [get_timing_edges -from [get_pins {rn_reg/CK}] -to [get_pins {rn_reg/Q}]]}] 1
 check_eq [count_lines $sdc {set_disable_timing [get_cells {re_reg}]}] 1
 check_eq [count_lines $sdc {set_disable_timing [get_cells *}] 1
+# -rise_from behind an inverter with no timing_sense keeps only the real edge
+yosys design -reset
+link_moved_pins
+create_clock -name clk -period 10 [get_ports clk]
+set_false_path -rise_from [get_pins rn_reg/C]
+yosys dfflibmap -liberty $nangate
+check_eq [llength [find_timing_paths -from [get_pins rn_reg/CK] -to [get_pins s_reg/D]]] 1

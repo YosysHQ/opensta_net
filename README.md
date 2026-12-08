@@ -53,7 +53,7 @@ For all options, see `help opensta_net`. One call can take several options, they
 
 ## running passes
 
-Run Yosys passes as usual. The constraints follow the design, and the next `opensta_net` call syncs to the new netlist first. If a pass removes a constrained object, that call warns:
+Run Yosys passes as usual. The constraints follow the design, and the next `opensta_net` call syncs to the new netlist first. If the sync cannot find a constrained object, it warns:
 ```text
 Warning: opensta_net: sync: `set_false_path -through [get_pins {u_a/Y}]` lost or changed: no object found for u_a/Y
 ```

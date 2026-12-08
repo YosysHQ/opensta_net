@@ -5,6 +5,7 @@
 #include "sta/Liberty.hh"
 #include "sta/Mode.hh"
 #include "sta/Sdc.hh"
+#include "sta/TimingArc.hh"
 #include "sta/TimingRole.hh"
 
 USING_YOSYS_NAMESPACE
@@ -201,6 +202,19 @@ void appendEdges(Tcl_Obj *list, const sta::Pin *from, const sta::Pin *to)
 		Tcl_ListObjAppendList(nullptr, list, Tcl_GetObjResult(interp));
 }
 
+void appendPinEdges(Tcl_Obj *list, const sta::Pin *pin, Direction direction)
+{
+	sta::Graph *graph = the_sta->ensureGraph();
+	PinSet other_pins;
+	for (sta::Edge *edge : edgesAt(pin, direction)) {
+		const sta::Pin *from = edge->from(graph)->pin();
+		const sta::Pin *to = edge->to(graph)->pin();
+		// appendEdges gives every edge of the pin pair
+		if (other_pins.insert(from == pin ? to : from).second)
+			appendEdges(list, from, to);
+	}
+}
+
 // a pin disable does not cut paths that end at the pin
 void appendWireEdges(Tcl_Obj *list, const sta::Pin *pin)
 {
@@ -382,7 +396,7 @@ bool reachesOnly(const sta::Pin *pin, const Handles &targets, const Handles &end
 	return reachMask(pin, Direction::Backward, ReachNothing, targets, ends, seen) == ReachTarget;
 }
 
-// cuts the arc paths through the pin, by its wire edges when it has just such paths, else after it
+// cuts the arc paths through the pin, by its edges when it has just such paths, else after it
 void cutArcPaths(ArcCut &arc, const sta::Pin *pin)
 {
 	if (!arc.exact || !arc.seen.insert(pin).second)
@@ -391,14 +405,24 @@ void cutArcPaths(ArcCut &arc, const sta::Pin *pin)
 	ReachMask after = reachMask(pin, Direction::Forward, arc.check_reach, arc.to_pins, arc.outputs, seen);
 	if ((after & ReachTarget) == 0)
 		return;
+	bool at_to_pin = std::ranges::count(arc.to_pins, ysta::Handle(pin)) != 0;
 	if (after == ReachTarget && reachesOnly(pin, arc.from_pins, arc.inputs)) {
-		appendWireEdges(arc.edges, pin);
+		bool at_from_pin = std::ranges::count(arc.from_pins, ysta::Handle(pin)) != 0;
+		bool cut_at_cell_arcs = staNetwork().isDriver(pin) && !staNetwork().isLoad(pin) && !at_from_pin;
+		// a -to pin has no arc path after it
+		// drivers cut at their cell arcs, later loads stay cut
+		// else after the pin, paths ending there stay
+		if (at_to_pin)
+			appendWireEdges(arc.edges, pin);
+		else if (cut_at_cell_arcs)
+			appendPinEdges(arc.edges, pin, Direction::Backward);
+		else
+			appendPinEdges(arc.edges, pin, Direction::Forward);
 		return;
 	}
 	// arc paths end at a -to pin or at a check with other paths, no pin there has just them
 	std::vector<sta::Edge *> edges = edgesAt(pin, Direction::Forward);
 	bool has_check = std::ranges::any_of(edges, &sta::TimingRole::isTimingCheck, &sta::Edge::role);
-	bool at_to_pin = std::ranges::count(arc.to_pins, ysta::Handle(pin)) != 0;
 	bool is_end = at_to_pin || (has_check && arc.check_reach == ReachTarget);
 	arc.exact = !is_end;
 	for (sta::Edge *edge : edges) {
@@ -523,9 +547,12 @@ void addStartsBehind(const sta::Pin *pin, Polarity polarity, MovedEnds &found, S
 		if (edge->role()->isTimingCheck())
 			continue;
 		const sta::Pin *to = edge->to(the_sta->graph())->pin();
-		// an arc with no one sense gives both edges
-		bool can_keep_polarity = edge->isWire() || edge->sense() != sta::TimingSense::negative_unate;
-		bool can_flip_polarity = !edge->isWire() && edge->sense() != sta::TimingSense::positive_unate;
+		// arc sets lack a sense without timing_sense, arcs have one
+		bool can_keep_polarity = false, can_flip_polarity = false;
+		for (const sta::TimingArc *arc : edge->timingArcSet()->arcs()) {
+			can_keep_polarity |= arc->sense() != sta::TimingSense::negative_unate;
+			can_flip_polarity |= arc->sense() != sta::TimingSense::positive_unate;
+		}
 		if (can_keep_polarity)
 			addStartsBehind(to, polarity, found, seen);
 		if (can_flip_polarity)

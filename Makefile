@@ -22,8 +22,12 @@ ifneq ($(HAVE_TOOLCHAIN),yes)
 endif
 	$(YOSYS_CONFIG) --build $@ $(SRCS) $(STA_INC) $(STA_LIBS) -lcudd -lz -ltcl -Wl,-Bsymbolic-functions
 
-src/trace.inc: src/trace.tcl
-	{ printf 'R"TCL('; cat $<; printf ')TCL"\n'; } > $@
+TRACE_TCL = $(addprefix src/trace/,state.tcl mode.tcl keep.tcl watch.tcl capture.tcl getters.tcl \
+	run.tcl apply.tcl guard.tcl write_sdc.tcl handles.tcl install.tcl)
+
+# load order matters, see install.tcl
+src/trace.inc: $(TRACE_TCL) Makefile
+	{ printf 'R"TCL('; cat $(TRACE_TCL); printf ')TCL"\n'; } > $@
 
 # yosys builds in its own nix shell
 .PHONY: deps yosys opensta

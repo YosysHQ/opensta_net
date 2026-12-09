@@ -1,4 +1,4 @@
-// Tcl commands of the sync apply, see ::ysta::run and ::ysta::apply in trace.tcl
+// Tcl commands of the sync apply, see ::ysta::run in trace/run.tcl and ::ysta::apply in trace/apply.tcl
 #include "opensta_net.h"
 
 #include "sta/Graph.hh"
@@ -333,7 +333,7 @@ Handles wordPins(Tcl_Obj *word)
 	return pins;
 }
 
-// Buffered edges into each -to pin, see get_timing_edges in trace.tcl
+// Buffered edges into each -to pin, see get_timing_edges in trace/getters.tcl
 int tclBufferedEdges(ClientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 {
 	if (wrongArgCount(interp, objc, objv, 2, 2, "from_word to_word"))

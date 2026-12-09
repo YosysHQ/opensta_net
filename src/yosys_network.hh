@@ -57,7 +57,7 @@ template <typename Record> using ViewTableGetter = const std::deque<Record> &(Ne
 namespace detail {
 
 constexpr std::string_view token_prefix = "__ysta_tok_";
-constexpr std::string_view stale_name = "__ysta_stale"; // net of an earlier network, see write_sdc_cmd in trace.tcl
+constexpr std::string_view stale_name = "__ysta_stale"; // net of an earlier network, see write_sdc_cmd in trace/write_sdc.tcl
 
 using NameMap = std::map<std::string, Handle, std::less<>>;
 

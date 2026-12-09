@@ -518,17 +518,22 @@ proc ::ysta::run_arc_delays {cmd commands} {
 }
 proc ::ysta::run_scripts {space scripts} {
 	set lost 0
+	set last_scales {}
 	set by_points {}
 	foreach item $scripts {
 		lassign $item mode text scales
 		use_mode $mode
-		set_unit_scales $scales
+		# usually shared
+		if {$scales ne $last_scales} {
+			set_unit_scales $scales
+			set last_scales $scales
+		}
 		set ::ysta::ran_points {}
 		set failed [catch {namespace eval $space $text} error]
 		# one line for the log text, a user word of a kept script can have a backslash-newline
 		set log_text [short_numbers [string trim [regsub -all {\s+} [string map {"\\\n" " "} $text] { }]]]
 		incr lost [loss $failed $error $log_text]
-		set by_points [note_overrides $by_points $log_text]
+		note_overrides by_points $log_text
 	}
 	return $lost
 }
@@ -539,12 +544,13 @@ proc ::ysta::short_numbers {text} {
 	return [string map $map $text]
 }
 # A later command on the same points drops the earlier
-proc ::ysta::note_overrides {by_points log_text} {
+# by name, a shared dict copies on each set
+proc ::ysta::note_overrides {by_points_var log_text} {
+	upvar 1 $by_points_var by_points
 	foreach points [lsort -unique $::ysta::ran_points] {
 		if {[dict exists $by_points $points]} { loss 0 {} [dict get $by_points $points] "a later command on the same paths overrides it" }
 		dict set by_points $points $log_text
 	}
-	return $by_points
 }
 # A raw name with no object counts as lost
 # unwritten commands are lost whole, others drop the name

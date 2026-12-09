@@ -10,11 +10,6 @@ namespace ysta {
 
 static_assert(sizeof(uintptr_t) == sizeof(uint64_t), "a handle holds a kind, a generation and a record id");
 
-Handle::Handle(Kind kind, uint32_t generation, uint32_t id)
-{
-	bits = 1ull << 63 | uint64_t(kind) << 61 | (generation & generation_mask) << 32 | id;
-}
-
 // little-endian hex then the type, like _40a3..._p_Pin
 std::string Handle::swigName() const
 {
@@ -174,6 +169,8 @@ size_t YosysNetwork::link(std::unique_ptr<NetView> view)
 	Netlist::Instance *top = view_->top();
 	addCell(top);
 	pin_vertex_ids_.assign(view_->pins().size() + 1, 0);
+	pin_ports_.assign(view_->pins().size() + 1, nullptr);
+	addPinPorts(top);
 	scope_names_.resize(view_->instances().size());
 	size_t shared_names = buildTables(top);
 	if (view_->pins().size() >= 0x40000000)
@@ -194,6 +191,7 @@ void YosysNetwork::unlink()
 	cells_by_key_.clear();
 	cells_.clear();
 	pin_vertex_ids_.clear();
+	pin_ports_.clear();
 	scope_names_.clear();
 	hier_names_.clear();
 	alias_nets_.clear();
@@ -236,6 +234,7 @@ size_t YosysNetwork::buildTables(Netlist::Instance *scope)
 		if (!child->isLeaf())
 			shared_names += buildTables(child);
 		addCell(child);
+		addPinPorts(child);
 	}
 	// a wire bit has one name, a constant net takes its name from a wire
 	for (Netlist::Net *net : scope->nets) {
@@ -267,6 +266,13 @@ void YosysNetwork::addCell(const Netlist::Instance *inst)
 			entry.bit_ports.push_back(port);
 		}
 	}
+}
+
+void YosysNetwork::addPinPorts(const Netlist::Instance *inst)
+{
+	const StaCell &entry = cells_.at(inst->type);
+	for (const Netlist::Pin *pin : inst->pins)
+		pin_ports_[pin->id] = entry.bit_ports[pin->port().first_pin + pin->bit];
 }
 
 // a leaf takes its liberty cell, else the cell of its type name
@@ -511,10 +517,7 @@ sta::Term *YosysNetwork::term(const sta::Pin *pin) const
 
 sta::Port *YosysNetwork::port(const sta::Pin *pin) const
 {
-	const Netlist::Pin *bit_pin = record(pin);
-	const StaCell &entry = cells_.at(bit_pin->inst->type);
-	size_t position = bit_pin->port().first_pin + bit_pin->bit;
-	return reinterpret_cast<sta::Port *>(entry.bit_ports[position]);
+	return reinterpret_cast<sta::Port *>(pin_ports_[record(pin)->id]);
 }
 
 sta::PortDirection *YosysNetwork::direction(const sta::Pin *pin) const { return direction(port(pin)); }

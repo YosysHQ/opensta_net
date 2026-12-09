@@ -32,7 +32,11 @@ struct Handle {
 	// 0-31  record id
 	uint64_t bits = 0;
 	Handle() = default;
-	Handle(Kind kind, uint32_t generation, uint32_t id);
+	// hot, every accessor makes one
+	Handle(Kind kind, uint32_t generation, uint32_t id)
+	{
+		bits = 1ull << 63 | uint64_t(kind) << 61 | (generation & generation_mask) << 32 | id;
+	}
 	template <StaObject T> Handle(const T *object) : bits(reinterpret_cast<uintptr_t>(object)) {}
 	template <StaObject T> operator T *() const { return reinterpret_cast<T *>(bits); }
 	Kind kind() const { return Kind(bits >> 61 & 3); }
@@ -190,9 +194,12 @@ public:
 	{
 		if (handle.bits == 0)
 			return nullptr;
-		const std::deque<Record> &records = (view().*table)();
+		// no view() call, so record() inlines it
+		if (!linked() || handle.kind() != kind || handle.generation() != generation_)
+			refuseHandle();
+		const std::deque<Record> &records = (*view_.*table)();
 		uint32_t position = handle.id() - detail::first_id<Record>;
-		if (position >= records.size() || handle.kind() != kind || handle.generation() != generation_)
+		if (position >= records.size())
 			refuseHandle();
 		return &records[position];
 	}
@@ -206,10 +213,11 @@ private:
 	};
 	size_t buildTables(Netlist::Instance *scope);
 	void addCell(const Netlist::Instance *inst);
+	void addPinPorts(const Netlist::Instance *inst);
 	sta::ConcreteCell *concreteCell(const Netlist::Instance *inst);
 	sta::ConcretePort *bitPort(sta::ConcreteCell *ccell, const Netlist::Port &shape, int bit) const;
 	sta::ConcreteCell *makeShapedCell(const Netlist::Instance &inst);
-	void refuseHandle() const;
+	[[gnu::cold, gnu::noinline]] void refuseHandle() const; // keeps recordOf small enough to inline
 	const Netlist::Instance *record(const sta::Instance *inst) const { return recordOf(inst, &NetView::instances); }
 	const Netlist::Pin *record(const sta::Pin *pin) const { return recordOf(pin, &NetView::pins); }
 	const Netlist::Pin *record(const sta::Term *term) const
@@ -228,6 +236,7 @@ private:
 	Yosys::dict<const Netlist::CellType *, StaCell> cells_;
 	std::map<std::string, sta::ConcreteCell *> cells_by_key_;         // see concreteCell
 	std::vector<sta::VertexId> pin_vertex_ids_;                       // by pin id, in the graph of this link
+	std::vector<sta::ConcretePort *> pin_ports_;                      // by pin id, port() is hot in search
 
 	struct ScopeNames {
 		detail::NameMap children;

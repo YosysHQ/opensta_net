@@ -20,7 +20,7 @@ opensta_net.so: $(SRCS) src/trace.inc src/opensta_net.h src/constraints.h src/yo
 ifneq ($(HAVE_TOOLCHAIN),yes)
 	$(error tcl.h or zlib.h not found: build inside the toolchain shell, e.g. nix-shell --run "make $(MAKECMDGOALS)")
 endif
-	$(YOSYS_CONFIG) --build $@ $(SRCS) $(STA_INC) $(STA_LIBS) -lcudd -lz -ltcl
+	$(YOSYS_CONFIG) --build $@ $(SRCS) $(STA_INC) $(STA_LIBS) -lcudd -lz -ltcl -Wl,-Bsymbolic-functions
 
 src/trace.inc: src/trace.tcl
 	{ printf 'R"TCL('; cat $<; printf ')TCL"\n'; } > $@

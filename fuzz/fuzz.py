@@ -105,6 +105,9 @@ proc slacks {path} {
 		}
 		$pins finish
 	}
+	# see order_bound
+	with_output_to_variable disabled { report_disabled_edges }
+	if {[regexp -line {\sloop$} $disabled]} { puts $file "order\t1" }
 	close $file
 }
 }
@@ -591,6 +594,7 @@ class RefNets:
         self.parent = {}
         self.pins = {}
         self.ports = {}
+        self.outputs = []
         self.unfold(top, "", {})
         for name, port in self.modules[top]["ports"].items():
             for i, bit in enumerate(port["bits"]):
@@ -631,6 +635,8 @@ class RefNets:
             if "blackbox" in child["attributes"]:
                 for port, bits in conns.items():
                     self.pins[f"{path}/{port}"] = self.node(scope, outer, bits[0])
+                    if child["ports"].get(port, {}).get("direction") == "output":
+                        self.outputs.append(f"{path}/{port}")
                 continue
             inner = {}
             for port, data in child["ports"].items():
@@ -642,6 +648,11 @@ class RefNets:
                         # a feedthrough or a constant port
                         self.union(self.node(path + "/", inner, bit), there)
             self.unfold(cell["type"], path + "/", inner)
+
+    # a net with two leaf drivers, see order_bound
+    def multi_driven(self):
+        roots = Counter(self.find(self.pins[pin]) for pin in self.outputs)
+        return any(n > 1 for root, n in roots.items() if root not in ("0", "1"))
 
     def conn(self):
         groups = {}
@@ -721,6 +732,11 @@ def ends(rows):
     return list(worst(paths).items())
 
 
+# stock times loops and multi-driven nets in graph order
+def order_bound(rows):
+    return any(key == ("order",) for key, _ in rows)
+
+
 def same_slacks(got, want):
     got = sorted((key[0], slack) for key, slack in got)
     want = sorted((key[0], slack) for key, slack in want)
@@ -784,10 +800,13 @@ class Case:
         self.yosys.run("opensta_net", "-eval", dumps)
         self.yosys.run("write_rtlil", d / "dump.il")
         self.yosys.run("write_json", d / "dump.json")
-        want = RefNets(d / "dump.json").conn()
+        nets = RefNets(d / "dump.json")
+        want = nets.conn()
         if diff := conn_diff(live_conn(d / "live.conn"), want):
             raise Finding(f"connectivity {diff}")
         live = read_slacks(d / "live.slack")
+        if nets.multi_driven():
+            live.append((("order",), 1.0))
         self.check_fresh(live)
         self.check_follow(live, log)
         self.window = []
@@ -802,7 +821,10 @@ class Case:
             fresh.run("opensta_net", "-eval", f"::fz::slacks {{{d}/fresh.slack}}")
         finally:
             fresh.close()
-        if diff := slack_diff(live, read_slacks(d / "fresh.slack")):
+        fresh_rows = read_slacks(d / "fresh.slack")
+        if order_bound(live) or order_bound(fresh_rows):
+            return
+        if diff := slack_diff(live, fresh_rows):
             raise Finding(f"timing {diff}")
 
     def check_follow(self, live, log):
@@ -820,11 +842,12 @@ class Case:
         if self.window and all(OPS[name][1] for name in self.window):
             if losses:
                 raise Finding(f"follow_loss {losses[0]}")
+            by_order = order_bound(live) or order_bound(self.last_slacks)
             got, want = live, self.last_slacks
             # after a drop only the worst slacks stay, stock can list other paths
             if "dropped: " in log:
                 got, want = ends(got), ends(want)
-            if not same_slacks(got, want):
+            if not by_order and not same_slacks(got, want):
                 raise Finding(
                     f"follow_timing slacks changed by {' '.join(self.window)}"
                 )

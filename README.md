@@ -58,7 +58,7 @@ Run Yosys passes as usual. The constraints follow the design, and the next `open
 Warning: opensta_net: sync: `set_false_path -through [get_pins {u_a/Y}]` lost or changed: no object found for u_a/Y
 ```
 
-To get the warning right at the pass that caused it, run `yosys opensta_net` after that pass. Edit the design only with Yosys commands. OpenSTA commands that edit the network fail, and `link_design` clears all constraints.
+To get the warning right at the pass that caused it, run `yosys opensta_net` after that pass. Edit the design only with Yosys commands.
 
 ## writing the netlist
 
@@ -69,13 +69,18 @@ yosys write_verilog -noattr -norename out.v
 ```
 `-norename` keeps the `$` names that the SDC uses.
 
-## modules used more than once
+## limitations
 
-Barriers go into the module, so a constraint on one instance slows down optimization of every instance. Run `flatten` or `uniquify` before `-link` to avoid this.
-
-## flatten
-
-`flatten -noscopeinfo` is not supported. The tracker finds a flatten copy by its `$scopeinfo` cell, so a constraint on it is lost.
+- `-link` needs a mapped netlist. A pass that adds an unmapped cell, like `insbuf` without `-buf`, unlinks the network until it is mapped.
+- `-eval` and `-source` run in their own Tcl interpreter, with no Yosys variables, procs or `yosys` command.
+- OpenSTA network edits fail, and `link_design` clears all constraints.
+- Each sync after a design change rebuilds the network and replays all constraints. It gets slower with design size and constraint count.
+- A rebuild drops parasitics, SDF and VCD or SAIF activities, and makes old handles invalid. Read the files and get the handles again after a pass.
+- `write_sdc` can differ from your SDC, because the sync moves constraints onto the new netlist. A constraint with no path left is dropped with a log line only.
+- A constrained driver pin that a pass moves to another net loses its constraints.
+- `abc9` loses the constraints on the logic it maps. Use `abc`.
+- `flatten -noscopeinfo`, and `opt_clean -purge` right after `flatten`, lose the constraints inside the flattened cells.
+- Constrained objects and their neighbors are not optimized until `-unprotect`, in every instance of a shared module. Run `flatten` or `uniquify` before `-link`.
 
 ## running tests
 

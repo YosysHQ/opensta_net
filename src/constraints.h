@@ -49,7 +49,7 @@ struct CommandLoss {
 };
 
 void makeRefs(const ysta::TokenIndexes &tokens);
-void markThroughRefs();
+void markReachRefs();
 std::vector<Yosys::TrackedRef *> trackedRefs();
 SdcObjectRef *tokenRef(std::string_view word);
 std::string namedText(const std::string &text);

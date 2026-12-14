@@ -68,10 +68,10 @@ proc ::ysta::tightest_last {commands} {
 	foreach place $places sorted [lsort -real -index 0 $by_tightness] { lset commands $place [lindex $sorted 1] }
 	return $commands
 }
-# Tokens of commands with any -through, see keeps_reach
-proc ::ysta::through_tokens {} {
+# see keeps_reach
+proc ::ysta::reach_tokens {} {
 	set words {}
-	foreach item [lsearch -all -inline -regexp -index 1 $::ysta::captured {\s-(rise_|fall_)?through\s}] {
+	foreach item [lsearch -all -inline -regexp -index 1 $::ysta::captured {\s-(rise_|fall_)?through\s|^set_(disable_timing|clock_latency)\s}] {
 		lappend words {*}[regexp -all -inline {__ysta_tok_\d+} [lindex $item 1]]
 	}
 	return $words

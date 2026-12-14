@@ -28,7 +28,7 @@ void Epochs::capture()
 		return;
 	}
 	makeRefs(tokens);
-	markThroughRefs();
+	markReachRefs();
 	the_sta->tracker.checkpoint(staNetwork().view(), trackedRefs());
 }
 

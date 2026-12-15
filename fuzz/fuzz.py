@@ -175,7 +175,7 @@ def last_match(lines, regex, default):
 class Generator:
     def __init__(self, rng):
         self.rng = rng
-        self.ports, self.leaves, self.children = {}, {}, {}
+        self.ports, self.leaves, self.children, self.nets = {}, {}, {}, {}
         # most seeds are small
         self.scale = rng.choice([1, 1, 1, 2, 5])
 
@@ -238,6 +238,7 @@ class Generator:
                 for bit in [port] if width == 1 else bus_bits(port, width):
                     self.body.append(f"assign {bit} = {rng.choice(inner)};")
         self.ports[name] = ports
+        self.nets[name] = self.sources[inputs:]
         decls = [f"{dir} {bus(width)}{port}" for dir, port, width in ports]
         body = "\n".join(self.body)
         return f"module {name} ({', '.join(decls)});\n{body}\nendmodule\n"
@@ -269,6 +270,13 @@ class Generator:
         found = [(prefix + cell, family) for cell, family in self.leaves[module]]
         for inst, child in self.children[module]:
             found += self.paths(child, f"{prefix}{inst}/")
+        return found
+
+    def scopes(self, module="top", prefix=""):
+        found = []
+        for inst, child in self.children[module]:
+            found.append((prefix + inst, child))
+            found += self.scopes(child, f"{prefix}{inst}/")
         return found
 
     def sdc(self):
@@ -323,6 +331,31 @@ class Generator:
                 f"set_disable_timing [get_cells {path}]",
                 f"set_false_path -through [get_pins {path}/{GATES[family][1]}]",
             ]
+            lines.append(rng.choice(options))
+        # scope and net refs
+        scopes = self.scopes()
+        nets = self.nets["top"] + [
+            f"{path}/{bit}" for path, child in scopes for bit in self.nets[child]
+        ]
+        for _ in range(rng.randint(0, 3)):
+            path, child = rng.choice(scopes)
+            dir, port, width = rng.choice(self.ports[child][len(FIXED) :])
+            bits = [port] if width == 1 else bus_bits(port, width)
+            pin = f"{{{path}/{rng.choice(bits)}}}"
+            net = f"{{{rng.choice(nets)}}}"
+            options = [
+                f"set_false_path -through [get_pins {pin}]",
+                f"set_max_delay 0.4 -through [get_pins {pin}]",
+                f"set_disable_timing [get_pins {pin}]",
+                f"set_clock_latency 0.1 [get_pins {{{path}/clk}}]",
+                f"set_max_delay 0.4 -through [get_cells {path}]",
+                f"set_false_path -through [get_nets {net}]",
+                f"set_max_delay 0.4 -through [get_nets {net}]",
+                f"set_load 5 [get_nets {net}]",
+            ]
+            if dir == "input":
+                value = rng.randint(0, 1)
+                options.append(f"set_case_analysis {value} [get_pins {pin}]")
             lines.append(rng.choice(options))
         return "\n".join(lines) + "\n"
 
@@ -732,6 +765,11 @@ def ends(rows):
     return list(worst(paths).items())
 
 
+# like ends, per clock pair
+def clock_ends(rows):
+    return list(worst((key[:2] + key[3:], slack) for key, slack in rows).items())
+
+
 # stock times loops and multi-driven nets in graph order
 def order_bound(rows):
     return any(key == ("order",) for key, _ in rows)
@@ -760,13 +798,16 @@ class Case:
         self.window = []
         self.last_slacks = None
         self.last_heads = Counter()
+        self.propagated = False
 
     def start(self):
         (self.dir / "fz.tcl").write_text(STA_TCL % PATHS)
         self.yosys.run("read_liberty", "-lib", LIB)
         self.yosys.run("read_verilog", self.dir / "seed.v")
         self.yosys.run("hierarchy", "-top", "top")
-        self.link(self.yosys, self.dir / "seed.sdc")
+        sdc = self.dir / "seed.sdc"
+        self.propagated = "set_propagated_clock" in sdc.read_text()
+        self.link(self.yosys, sdc)
         self.sync()
 
     def link(self, yosys, sdc):
@@ -847,6 +888,9 @@ class Case:
             # after a drop only the worst slacks stay, stock can list other paths
             if "dropped: " in log:
                 got, want = ends(got), ends(want)
+            # CRPR path order depends on names
+            elif self.propagated:
+                got, want = clock_ends(got), clock_ends(want)
             if not by_order and not same_slacks(got, want):
                 raise Finding(
                     f"follow_timing slacks changed by {' '.join(self.window)}"

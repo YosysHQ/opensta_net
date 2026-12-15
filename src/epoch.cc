@@ -14,6 +14,7 @@ void Epochs::capture()
 {
 	if (!staNetwork().linked())
 		return;
+	dropTiedCases();
 	ysta::TokenIndexes tokens;
 	std::string capture_modes = "::ysta::capture";
 	for (const sta::Mode *mode : the_sta->modes())

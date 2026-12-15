@@ -78,6 +78,7 @@ yosys write_verilog -noattr -norename out.v
 - A rebuild drops parasitics, SDF and VCD or SAIF activities, and makes old handles invalid. Read the files and get the handles again after a pass.
 - `write_sdc` can differ from your SDC, because the sync moves constraints onto the new netlist. A constraint with no path left is dropped with a log line only.
 - A constrained driver pin that a pass moves to another net loses its constraints.
+- `set_case_analysis` on a netlist constant is dropped. Stock OpenSTA times with it. A tie cell is not a netlist constant.
 - `abc9` loses the constraints on the logic it maps. Use `abc`.
 - `flatten -noscopeinfo`, and `opt_clean -purge` right after `flatten`, lose the constraints inside the flattened cells.
 - Constrained objects and their neighbors are not optimized until `-unprotect`, in every instance of a shared module. Run `flatten` or `uniquify` before `-link`.

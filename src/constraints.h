@@ -103,6 +103,8 @@ bool wrongArgCount(Tcl_Interp *interp, int objc, Tcl_Obj *const objv[], int min_
 bool appendFound(const SdcObjectRef &ref, WireAs wire_as, TieAs tie_as, Tcl_Obj *objects);
 void dropTied(Handles &found, TieAs tie_as);
 Yosys::Netlist::Net::Const tieOf(ysta::Handle handle);
+void dropTiedCases();
+void dropTiedCase(const sta::Pin *pin, sta::LogicValue value, sta::Mode *mode);
 bool hasNoWireDriver(ysta::Handle load);
 Tcl_Obj *handleList(const Handles &handles, Tcl_Obj *list = Tcl_NewListObj(0, nullptr));
 int vacuous(Tcl_Interp *interp);

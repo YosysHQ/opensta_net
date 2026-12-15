@@ -173,10 +173,34 @@ size_t YosysNetwork::link(std::unique_ptr<NetView> view)
 	addPinPorts(top);
 	scope_names_.resize(view_->instances().size());
 	size_t shared_names = buildTables(top);
+	net_ties_.assign(view_->nets().size() + 1, Netlist::Net::Const::None);
+	for (const Netlist::Net &net : view_->nets()) {
+		if (net.constant != Netlist::Net::Const::None)
+			markTies(&net);
+	}
 	if (view_->pins().size() >= 0x40000000)
 		report_->error(2927, "link: too many pins for 30-bit object ids.");
 	return shared_names;
 }
+
+// like stock visitConnectedPins
+void YosysNetwork::markTies(const Netlist::Net *constant_net)
+{
+	std::vector<const Netlist::Net *> todo = {constant_net};
+	while (!todo.empty()) {
+		const Netlist::Net *net = todo.back();
+		todo.pop_back();
+		if (net == nullptr || net_ties_[net->id] != Netlist::Net::Const::None)
+			continue;
+		net_ties_[net->id] = constant_net->constant;
+		for (const Netlist::Pin *port : net->boundary)
+			todo.push_back(port->net);
+		for (const Netlist::Pin *pin : net->pins)
+			todo.push_back(pin->inner);
+	}
+}
+
+Netlist::Net::Const YosysNetwork::constantOf(const Netlist::Net *net) const { return net_ties_[net->id]; }
 
 void YosysNetwork::unlink()
 {
@@ -192,6 +216,7 @@ void YosysNetwork::unlink()
 	cells_.clear();
 	pin_vertex_ids_.clear();
 	pin_ports_.clear();
+	net_ties_.clear();
 	scope_names_.clear();
 	hier_names_.clear();
 	alias_nets_.clear();

@@ -115,6 +115,7 @@ public:
 	bool linked() const { return view_ != nullptr; }
 	void dropHierNames() { hier_names_.clear(); alias_nets_.clear(); } // a pass can change an hdlname, the view fingerprint has none
 	NetView &view() const;
+	Netlist::Net::Const constantOf(const Netlist::Net *net) const;
 	bool describe(Netlist::CellType &type) override;
 
 	// token mode while set, see Epochs::capture
@@ -212,6 +213,7 @@ private:
 		Yosys::dict<const sta::ConcretePort *, uint32_t> pin_of_port; // position of a bit port
 	};
 	size_t buildTables(Netlist::Instance *scope);
+	void markTies(const Netlist::Net *constant_net);
 	void addCell(const Netlist::Instance *inst);
 	void addPinPorts(const Netlist::Instance *inst);
 	sta::ConcreteCell *concreteCell(const Netlist::Instance *inst);
@@ -237,6 +239,7 @@ private:
 	std::map<std::string, sta::ConcreteCell *> cells_by_key_;         // see concreteCell
 	std::vector<sta::VertexId> pin_vertex_ids_;                       // by pin id, in the graph of this link
 	std::vector<sta::ConcretePort *> pin_ports_;                      // by pin id, port() is hot in search
+	std::vector<Netlist::Net::Const> net_ties_;                       // by net id
 
 	struct ScopeNames {
 		detail::NameMap children;

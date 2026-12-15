@@ -119,12 +119,40 @@ Netlist::Net::Const tieOf(ysta::Handle handle)
 {
 	const ysta::YosysNetwork &network = staNetwork();
 	if (handle.kind() == ysta::Handle::Kind::Net)
-		return network.recordOf(handle, &NetView::nets)->constant;
+		return network.constantOf(network.recordOf(handle, &NetView::nets));
 	if (handle.kind() != ysta::Handle::Kind::Pin)
 		return Netlist::Net::Const::None;
 	const Netlist::Pin *pin = network.recordOf(handle, &NetView::pins);
 	const Netlist::Net *net = pin->net != nullptr ? pin->net : pin->inner; // a top port pin has only an inner net
-	return net == nullptr ? Netlist::Net::Const::None : net->constant;
+	return net == nullptr ? Netlist::Net::Const::None : network.constantOf(net);
+}
+
+// see dropTied
+void dropTiedCases()
+{
+	for (sta::Mode *mode : the_sta->modes()) {
+		sta::LogicValueMap cases = mode->sdc()->caseLogicValues(); // a copy, the loop removes
+		for (const auto &[pin, value] : cases)
+			dropTiedCase(pin, value, mode);
+	}
+}
+
+void dropTiedCase(const sta::Pin *pin, sta::LogicValue value, sta::Mode *mode)
+{
+	static const char *const case_values[] = {"0", "1", "X", "rising", "falling"}; // LogicValue order
+	using Const = Netlist::Net::Const;
+	Const tie = tieOf(ysta::Handle(pin));
+	if (tie == Const::None)
+		return;
+	sta::LogicValue tie_value = tie == Const::One ? sta::LogicValue::one : sta::LogicValue::zero;
+	std::string name = objectName(&staNetwork(), ysta::Handle(pin));
+	the_sta->removeCaseAnalysis(const_cast<sta::Pin *>(pin), mode);
+	const char *case_value = case_values[int(value)];
+	if (value == tie_value)
+		log("opensta_net: `set_case_analysis %s` dropped at %s: on a constant\n", case_value, name.c_str());
+	else
+		log_warning("opensta_net: `set_case_analysis %s` dropped at %s: a netlist constant is not the case "
+		            "value\n", case_value, name.c_str());
 }
 
 bool hasNoWireDriver(ysta::Handle load)

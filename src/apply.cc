@@ -80,7 +80,7 @@ bool appendFound(const SdcObjectRef &ref, WireAs wire_as, TieAs tie_as, Tcl_Obj 
 	if (tie_as != TieAs::Keep)
 		dropTied(found, tie_as);
 	bool all_tied = has_objects && found.empty();
-	if (ref.isWire() && wire_as == WireAs::Driven)
+	if (ref.isWire() && wire_as == WireAs::Driven && ref.pins.empty()) // a kept pin needs no driver
 		std::erase_if(found, hasNoWireDriver);
 	if (found.empty() && !all_tied && (!ref.isWire() || wire_as == WireAs::Driven))
 		the_sta->loss.missing += " " + ref.name;

@@ -40,9 +40,10 @@ namespace eval ::ysta {
 	# Points the running script set, see path_points
 	variable ran_points {}
 	# wire_as per command, see WireAs in constraints.h
+	# clock pins and one pin options are none, a kept pin is the target, see SdcObjectRef::objects
 	variable wire_as_by_cmd {
 		set_disable_timing edges set_case_analysis driven set_logic_zero driven set_logic_one driven
-		set_logic_dc driven create_clock pins create_generated_clock pins set_clock_latency pins
+		set_logic_dc driven set_clock_latency pins
 	}
 }
 proc ::ysta::clear {} {

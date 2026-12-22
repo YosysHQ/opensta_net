@@ -1,9 +1,9 @@
 # replay of one command, tokens -> new objects
 
-# the loads of a ref that is a wire now keep its paths, clock, value and edges
+# the loads of a ref that is a wire now keep its paths, value and edges, see SdcObjectRef::objects
 proc ::ysta::wire_as {cmd option} {
 	if {[dict exists $::ysta::wire_as_by_cmd $cmd]} { return [dict get $::ysta::wire_as_by_cmd $cmd] }
-	if {[string match *through $option] || $option eq "-reference_pin"} { return pins }
+	if {[string match *through $option]} { return pins }
 	return none
 }
 # an option with a pin behind new logic becomes one list of words per command to run

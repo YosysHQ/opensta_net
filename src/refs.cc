@@ -15,7 +15,8 @@ Handles SdcObjectRef::objects(WireAs wire_as) const
 		return {};
 	if (kind == Kind::Net)
 		return staNetwork().handles(nets);
-	if (isWire())
+	// a kept load pin of a wire is the pin target, its loads take the paths
+	if (isWire() && (takes_loads || pins.empty()))
 		return staNetwork().handles(loads);
 	if (kind == Kind::Instance)
 		return staNetwork().handles(instances);

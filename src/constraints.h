@@ -12,7 +12,7 @@ using Handles = std::vector<ysta::Handle>;
 
 // what a ref that is a wire now gives, wire_as of ysta::resolve
 enum class WireAs : uint8_t {
-	None,   // cell nothing, pin its loads
+	None,   // cell nothing, pin its kept pins, else its loads
 	Pins,   // loads
 	Driven, // driven loads only, a constant is a loss
 	Edges   // wire edges into the loads

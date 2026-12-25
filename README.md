@@ -16,38 +16,43 @@ deps/yosys/build/yosys -m ./opensta_net.so -c run.tcl
 
 An example tcl script may look like this:
 ```tcl
+# import the Yosys commands into Tcl
+yosys -import
+
 set lib cells.lib
-yosys read_verilog top.v
-yosys synth -top top
-yosys dfflibmap -liberty $lib
-yosys abc -liberty $lib
-yosys opt_clean -purge
+read_verilog top.v
+synth -top top
+dfflibmap -liberty $lib
+abc -liberty $lib
+opt_clean -purge
 
 # link once, then constrain in the OpenSTA interpreter
-yosys opensta_net -liberty $lib -link
-yosys opensta_net -eval {
+opensta_net -liberty $lib -link
+opensta_net -eval {
 	create_clock -period 10 -name clk [get_ports clk]
 	set_input_delay 1 -clock clk [get_ports a]
 }
-yosys opensta_net -eval report_checks
+opensta_net -eval report_checks
 
 # run yosys passes
-yosys flatten
-yosys opt
-yosys opensta_net -eval report_checks
+flatten
+opt
+opensta_net -eval report_checks
 
 # cleanup after yosys
-yosys opensta_net -unprotect
-yosys write_verilog -noattr out.v
+opensta_net -unprotect
+write_verilog -noattr out.v
 ```
+
+The examples below also need `yosys -import`. It imports `proc` and `rename` as `procs` and `renames`. It skips names that Tcl already has, like `read` and `eval`, so call these as `yosys read`.
 
 ## constraining
 
 Link once after mapping, then constrain with an SDC file (`-sdc`), a Tcl file (`-source`) or a Tcl string (`-eval`):
 ```tcl
-yosys opensta_net -liberty $lib -link
-yosys opensta_net -sdc top.sdc
-yosys opensta_net -eval report_checks
+opensta_net -liberty $lib -link
+opensta_net -sdc top.sdc
+opensta_net -eval report_checks
 ```
 For all options, see `help opensta_net`. One call can take several options, a value option at most once. They run in this order: liberty, link or sync, sdc, source, eval, unprotect.
 
@@ -58,14 +63,14 @@ Run Yosys passes as usual. The constraints follow the design, and the next `open
 Warning: opensta_net: sync: `set_false_path -through [get_pins {u_a/Y}]` lost or changed: no object found for u_a/Y
 ```
 
-To get the warning right at the pass that caused it, run `yosys opensta_net` after that pass. Edit the design only with Yosys commands.
+To get the warning right at the pass that caused it, run `opensta_net` after that pass. Edit the design only with Yosys commands.
 
 ## writing the netlist
 
 `-link` protects constrained objects with `$barrier` cells and `keep` attributes. Remove them before you write the netlist. `-unprotect` also ends the network and the constraints, so write the SDC first:
 ```tcl
-yosys opensta_net -eval {write_sdc out.sdc} -unprotect
-yosys write_verilog -noattr -norename out.v
+opensta_net -eval {write_sdc out.sdc} -unprotect
+write_verilog -noattr -norename out.v
 ```
 `-norename` keeps the `$` names that the SDC uses.
 
